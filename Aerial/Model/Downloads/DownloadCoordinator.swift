@@ -35,6 +35,7 @@ class DownloadCoordinator {
     /// evaluation cycle so further per-candidate calls are no-ops. Reset at
     /// the top of `evaluateAndDownload()`. Confined to `workQueue`.
     private var freedThisCycle = false
+    private var loggedBudgetThisCycle = false
 
     /// Debounce interval for selection changes (seconds)
     private let debounceInterval: TimeInterval = 3.0
@@ -75,6 +76,8 @@ class DownloadCoordinator {
     // MARK: - Init
 
     private init() {
+        Cache.nowPlayingProvider = WallpaperStatusMonitor.nowPlayingVideoIds
+
         // Observe download completions from VideoManager
         VideoManager.sharedInstance.addCallback { [weak self] completed, total in
             guard let self = self else { return }
@@ -360,6 +363,7 @@ class DownloadCoordinator {
 
         // New cycle — allow ensureSpaceOnce() to free cache once more.
         freedThisCycle = false
+        loggedBudgetThisCycle = false
 
         // Union the matching videos across every active playlist filter
         // (shared + per-screen). A per-screen selection change in independent
@@ -462,35 +466,18 @@ class DownloadCoordinator {
     // MARK: - Download Strategies
 
     /// Active user playlist entries that are not in the cache: queue them
-    /// all, whatever the Replace cadence says — the user picked these
-    /// videos by hand. Returns the number queued.
+    /// as space allows, whatever the Replace cadence says — the user picked
+    /// these videos by hand. Returns the number queued.
     ///
-    /// On a full cache each cacheable download is paid for by one eviction
-    /// (cadence-gated rotation first, then the critical path's single
-    /// force-evict), so a playlist-sized batch can't push the cache over
-    /// its limit. Evictors never pick playlist videos, so this can't eat
-    /// the playlist it is restoring.
+    /// If the budget is tight, try the cadence-gated rotation first, then
+    /// the critical path's single force-evict. Evictors never pick playlist
+    /// videos, so this can't eat the playlist it is restoring.
     private func downloadUserPlaylistEntries(_ missing: [AerialVideo]) -> Int {
         var queued = 0
-        var cacheIsTight = false
-        var queuedCacheable = 0
         for video in missing {
-            if video.source.isCachable {
-                if !Cache.hasSomeFreeSpace() {
-                    cacheIsTight = true
-                    ensureSpaceOnce()
-                }
-                // Downloads queued so far haven't landed on disk yet, so on
-                // a tight cache the size check alone would wave them all in.
-                if cacheIsTight, !Cache.hasSomeFreeSpace() || queuedCacheable > 0 {
-                    forceEvictOneForCritical()
-                }
-                guard Cache.hasSomeFreeSpace() else {
-                    debugLog("DownloadCoordinator: no room for user playlist video \(video.secondaryName)")
-                    continue
-                }
-                queuedCacheable += 1
-            }
+            guard canQueue(video, required: true, onBudgetExhausted: {
+                debugLog("DownloadCoordinator: no room for user playlist video \(video.secondaryName)")
+            }) else { continue }
             debugLog("DownloadCoordinator: user playlist download \(video.secondaryName)")
             VideoManager.sharedInstance.queueDownload(video)
             queued += 1
@@ -502,30 +489,14 @@ class DownloadCoordinator {
     private func downloadCritical(uncached: [AerialVideo]) {
         guard let smallest = uncached.first else { return }
 
-        // Only gate the global-cache space for cacheable downloads.
-        // Non-cacheable sources write to their own folder (default
-        // Sources root, or `<cache location>/Expansions` beside the
-        // cache), which `Cache.size()` never counts (shallow, cache folder
-        // only) — applying the gate here would (incorrectly) block
-        // non-cacheable Expansion downloads when the global cache
-        // happens to be full and nothing's evictable.
-        if smallest.source.isCachable {
-            ensureSpaceOnce()
-
-            // If the cadence-aware eviction didn't free anything (e.g. Replace =
-            // Never, or nothing is outdated yet), force one eviction anyway. The
-            // user just picked a filter with zero cached matches — having nothing
-            // to play is worse than breaking the "don't rotate on a schedule"
-            // promise for a single video.
-            if !Cache.hasSomeFreeSpace() {
-                forceEvictOneForCritical()
-            }
-
-            guard Cache.hasSomeFreeSpace() else {
-                debugLog("DownloadCoordinator: critical mode but couldn't make space")
-                return
-            }
-        }
+        // If the cadence-aware eviction didn't free enough (e.g. Replace =
+        // Never, or nothing is outdated yet), try one eviction anyway. The
+        // user just picked a filter with zero cached matches — having nothing
+        // to play is worse than breaking the "don't rotate on a schedule"
+        // promise for a single video.
+        guard canQueue(smallest, required: true, onBudgetExhausted: {
+            debugLog("DownloadCoordinator: critical mode but couldn't make space")
+        }) else { return }
 
         debugLog("DownloadCoordinator: critical download \(smallest.secondaryName)")
         VideoManager.sharedInstance.queueDownload(smallest)
@@ -574,8 +545,8 @@ class DownloadCoordinator {
                     // cadence decision without re-deriving it per candidate.
                     guard canFree else { continue }
                     ensureSpaceOnce()
-                    guard Cache.hasSomeFreeSpace() else { continue }
                 }
+                guard canQueue(video, onBudgetExhausted: logAutomaticBudgetOnce) else { continue }
                 debugLog("DownloadCoordinator: coverage download \(video.secondaryName) for \(location)")
                 VideoManager.sharedInstance.queueDownload(video)
             }
@@ -609,8 +580,8 @@ class DownloadCoordinator {
                 // cadence re-check (and the log spam it produced).
                 guard canFree else { continue }
                 ensureSpaceOnce()
-                guard Cache.hasSomeFreeSpace() else { continue }
             }
+            guard canQueue(video, onBudgetExhausted: logAutomaticBudgetOnce) else { continue }
             debugLog("DownloadCoordinator: variety download \(video.secondaryName)")
             VideoManager.sharedInstance.queueDownload(video)
             queued += 1
@@ -618,6 +589,55 @@ class DownloadCoordinator {
     }
 
     // MARK: - Helpers
+
+    /// Each queued cacheable download reserves its estimated size until its
+    /// file lands. Required videos may pay for their reservation by evicting
+    /// one video when the cadence-aware pass didn't free enough.
+    private func canQueue(_ video: AerialVideo, required: Bool = false, onBudgetExhausted: () -> Void) -> Bool {
+        // Only gate the global-cache space for cacheable downloads.
+        // Non-cacheable sources write to their own folder (default
+        // Sources root, or `<cache location>/Expansions` beside the
+        // cache), which `Cache.size()` never counts (shallow, cache folder
+        // only) — applying the gate here would (incorrectly) block
+        // non-cacheable Expansion downloads when the global cache
+        // happens to be full and nothing's evictable.
+        guard video.source.isCachable, !PrefsCache.unlimitedCache else { return true }
+        let queuedIds = Set(VideoManager.sharedInstance.queuedVideoIds)
+        guard !queuedIds.contains(video.id), !video.isAvailableOffline else { return false }
+        if required { ensureSpaceOnce() }
+
+        // Read pending files before measuring disk use. A file that lands
+        // between the two reads is conservatively counted in both.
+        let pending = VideoList.instance.videos.filter {
+            queuedIds.contains($0.id) && $0.source.isCachable && !$0.isAvailableOffline
+        }
+        guard let usage = Cache.budgetUsage() else { return false }
+        func estimatedBytes(_ video: AerialVideo) -> Int {
+            video.contentLength > 0 ? video.contentLength : (usage.averageVideoBytes ?? 1_000_000_000)
+        }
+        let pendingBytes = pending.reduce(0) { $0 + estimatedBytes($1) }
+        let limitBytes = Int(PrefsCache.cacheLimit * 1_000_000_000)
+        let estimate = estimatedBytes(video)
+        if CacheAdmissionPlanner.canQueue(currentBytes: usage.bytes, pendingBytes: pendingBytes,
+                                          estimateBytes: estimate, limitBytes: limitBytes) {
+            return true
+        }
+        // Eviction can't help when reservations alone exhaust the budget.
+        guard required, CacheAdmissionPlanner.canQueue(currentBytes: 0, pendingBytes: pendingBytes,
+                                                       estimateBytes: estimate, limitBytes: limitBytes)
+        else {
+            onBudgetExhausted()
+            return false
+        }
+        forceEvictOneForCritical()
+        return canQueue(video, onBudgetExhausted: onBudgetExhausted)
+    }
+
+    private func logAutomaticBudgetOnce() {
+        guard !loggedBudgetThisCycle else { return }
+        debugLog("DownloadCoordinator: cache budget including queued downloads is too small for an automatic download")
+        loggedBudgetThisCycle = true
+    }
 
     private func notifyIfDownloading() {
         if !VideoManager.sharedInstance.queuedVideoIds.isEmpty {

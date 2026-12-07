@@ -414,6 +414,9 @@ struct Cache {
 
     }
 
+    // Set by Companion at startup. The wallpaper status monitor is app-only.
+    nonisolated(unsafe) static var nowPlayingProvider: () -> Set<String> = { [] }
+
     // MARK: - About the cache
 
     /**
@@ -449,26 +452,67 @@ struct Cache {
 
     // MARK: - Helpers
 
-    /**
-     Returns cache size in GB
-     */
+    /// Directory enumeration can return a resolved folder path even when the
+    /// user's cache path contains a symlink. Keep the filename itself intact:
+    /// replacing a symlink unlinks the link, not the file it points to.
+    private static func cacheFileKey(_ path: String) -> String {
+        let url = URL(fileURLWithPath: path)
+        return url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent).path
+    }
+
     /// Allocated bytes of the regular files directly inside `url`. The
     /// cache folder is flat (`.mov` files); subfolders such as
     /// `Expansions/` beside a custom cache are NOT part of the cache and
     /// must not count against its budget (`hasSomeFreeSpace` would
     /// otherwise evict cacheable videos to make room for packs it can
     /// never reclaim). Matches `clearCache` / the reaper, both shallow.
-    private static func shallowAllocatedSize(of url: URL) -> Int {
+    private static func shallowFileSizes(of url: URL, requiringComplete: Bool = true) -> [String: Int]? {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .totalFileAllocatedSizeKey]
-        guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
-        ) else { return 0 }
-        return entries.reduce(0) { total, entry in
-            guard let values = try? entry.resourceValues(forKeys: keys), values.isRegularFile == true else { return total }
-            return total + (values.totalFileAllocatedSize ?? 0)
+        let entries: [URL]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(
+                at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+            )
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            return [:]
+        } catch {
+            return nil
         }
+        let folder = url.resolvingSymlinksInPath()
+        var files: [String: Int] = [:]
+        for entry in entries {
+            let values: URLResourceValues?
+            do {
+                values = try entry.resourceValues(forKeys: keys)
+            } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+                continue
+            } catch {
+                values = nil
+            }
+            if values?.isRegularFile == false { continue }
+            guard values?.isRegularFile == true, let bytes = values?.totalFileAllocatedSize else {
+                if requiringComplete { return nil }
+                continue
+            }
+            files[folder.appendingPathComponent(entry.lastPathComponent).path] = bytes
+        }
+        return files
     }
 
+    private static func shallowAllocatedSize(of url: URL) -> Int {
+        shallowFileSizes(of: url, requiringComplete: false)?.values.reduce(0, +) ?? 0
+    }
+
+    /// Use one directory snapshot for both the queue budget and its estimate.
+    static func budgetUsage() -> (bytes: Int, averageVideoBytes: Int?)? {
+        guard let files = shallowFileSizes(of: URL(fileURLWithPath: path)) else { return nil }
+        let movies = files.filter { URL(fileURLWithPath: $0.key).pathExtension == "mov" }
+        return (files.values.reduce(0, +), movies.isEmpty ? nil : movies.values.reduce(0, +) / movies.count)
+    }
+
+    /**
+     Returns cache size in GB
+     */
     static func size() -> Double {
         let pathURL = URL(fileURLWithPath: path)
 
@@ -739,23 +783,7 @@ struct Cache {
         let targetBytes = Int(max(0, targetGB) * 1_000_000_000)
         guard currentBytes > targetBytes else { return empty }
 
-        let hidden = Set(PrefsVideos.hidden)
-        let inRotation = Set(VideoList.instance.currentRotation().map(\.id))
-        let disabledSource = Set(disabledSourceCachedVideos().map(\.id))
-        var byId: [String: AerialVideo] = [:]
-        var candidates: [CacheTrimPlanner.Candidate] = []
-        for (order, video) in evictionCandidates(olderThan: nil).enumerated() {
-            guard let cachePath = VideoCache.cachePath(forVideo: video),
-                  let bytes = try? URL(fileURLWithPath: cachePath)
-                      .resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize
-            else { continue }
-            byId[video.id] = video
-            candidates.append(CacheTrimPlanner.Candidate(
-                id: video.id, bytes: bytes,
-                isHidden: hidden.contains(video.id), inRotation: inRotation.contains(video.id),
-                order: order, isDisabledSource: disabledSource.contains(video.id)
-            ))
-        }
+        let (candidates, byId) = trimCandidates()
         let picked = CacheTrimPlanner.plan(currentBytes: currentBytes, targetBytes: targetBytes,
                                            candidates: candidates, protecting: protected)
         let videos = picked.ids.compactMap { byId[$0] }
@@ -763,14 +791,60 @@ struct Cache {
         return TrimPlan(videos: videos, bytes: picked.bytes, targetGB: targetGB)
     }
 
+    private static func trimCandidates(in files: [String: Int]? = nil, protecting protected: Set<String> = [],
+                                       destinationPath: String? = nil) -> ([CacheTrimPlanner.Candidate], [String: AerialVideo]) {
+        let hidden = Set(PrefsVideos.hidden)
+        let inRotation = Set(VideoList.instance.currentRotation().map(\.id))
+        let disabledSource = Set(disabledSourceCachedVideos().map(\.id))
+        var byId: [String: AerialVideo] = [:]
+        var candidates: [CacheTrimPlanner.Candidate] = []
+        let evictables = evictionCandidates(olderThan: nil)
+        var excludedPaths = Set<String>()
+        if let destinationPath { excludedPaths.insert(destinationPath) }
+        if !protected.isEmpty {
+            for video in VideoList.instance.videos + evictables where protected.contains(video.id) {
+                if let path = VideoCache.cachePath(forVideo: video) { excludedPaths.insert(cacheFileKey(path)) }
+            }
+        }
+        for (order, video) in evictables.enumerated() {
+            guard let cachePath = VideoCache.cachePath(forVideo: video) else { continue }
+            let bytes: Int
+            if let files {
+                // Legacy files may live beside the cache. Only reclaim files
+                // counted in this budget, and count each file and id once.
+                let key = cacheFileKey(cachePath)
+                guard let size = files[key], byId[video.id] == nil,
+                      excludedPaths.insert(key).inserted else { continue }
+                bytes = size
+            } else {
+                guard let size = try? URL(fileURLWithPath: cachePath)
+                    .resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize else { continue }
+                bytes = size
+            }
+            byId[video.id] = video
+            candidates.append(CacheTrimPlanner.Candidate(
+                id: video.id, bytes: bytes,
+                isHidden: hidden.contains(video.id), inRotation: inRotation.contains(video.id),
+                order: order, isDisabledSource: disabledSource.contains(video.id)
+            ))
+        }
+        return (candidates, byId)
+    }
+
     /// Delete the planned files; returns what was actually removed. The
     /// caller regenerates playlists and notifies; a manual trim deliberately
     /// does NOT stamp `lastRotationRun` (it must not push the scheduled
     /// rotation out by a whole cadence).
     static func applyTrim(_ plan: TrimPlan) -> (removed: Int, bytes: Int) {
+        let (removed, bytes) = removeVideos(plan.videos, reason: "Cache trim")
+        debugLog("Cache trim: removed \(removed) video(s) / \(String(format: "%.1f", Double(bytes) / 1e9)) GB, size now \(String(format: "%.1f", size())) GB (limit \(String(format: "%.1f", PrefsCache.cacheLimit)) GB)")
+        return (removed, bytes)
+    }
+
+    private static func removeVideos(_ videos: [AerialVideo], reason: String) -> (removed: Int, bytes: Int) {
         var removed = 0
         var bytes = 0
-        for video in plan.videos {
+        for video in videos {
             guard let cachePath = VideoCache.cachePath(forVideo: video) else { continue }
             let size = (try? URL(fileURLWithPath: cachePath)
                 .resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize) ?? 0
@@ -779,11 +853,58 @@ struct Cache {
                 removed += 1
                 bytes += size
             } catch {
-                errorLog("Cache trim: could not delete \(video.secondaryName): \(error.localizedDescription)")
+                errorLog("\(reason): could not delete \(video.secondaryName): \(error.localizedDescription)")
             }
         }
-        debugLog("Cache trim: removed \(removed) video(s) / \(String(format: "%.1f", Double(bytes) / 1e9)) GB, size now \(String(format: "%.1f", size())) GB (limit \(String(format: "%.1f", PrefsCache.cacheLimit)) GB)")
         return (removed, bytes)
+    }
+
+    // MARK: - Download admission
+
+    static func makeRoom(forIncomingBytes incomingBytes: Int, incomingVideoId: String, protecting protected: Set<String>,
+                         destination: URL? = nil) -> Bool {
+        guard PrefsCache.enableManagement, !PrefsCache.unlimitedCache else { return true }
+        let folder = URL(fileURLWithPath: path)
+        guard let files = shallowFileSizes(of: folder) else {
+            errorLog("Cache admission: could not measure cache for \(incomingVideoId) — discarded")
+            return false
+        }
+        let destinationPath = (destination?.path ?? VideoList.instance.videos.first { $0.id == incomingVideoId }
+            .flatMap { VideoCache.cachePath(forVideo: $0) }).map(cacheFileKey)
+        let sizeBytes = files.values.reduce(0, +)
+        let currentBytes = sizeBytes - (destinationPath.flatMap { files[$0] } ?? 0)
+        let limitBytes = Int(PrefsCache.cacheLimit * 1_000_000_000)
+        func usage(_ bytes: Int) -> String {
+            "size now \(String(format: "%.1f", Double(bytes) / 1e9)) GB, limit \(String(format: "%.1f", PrefsCache.cacheLimit)) GB"
+        }
+        func discard(_ bytes: Int) -> Bool {
+            debugLog("Cache admission: no room for \(incomingVideoId) (\(usage(bytes))) — discarded")
+            return false
+        }
+        guard incomingBytes <= limitBytes else { return discard(sizeBytes) }
+        if currentBytes <= limitBytes - incomingBytes {
+            debugLog("Cache admission: admitted \(incomingVideoId) (\(usage(sizeBytes)))")
+            return true
+        }
+
+        let keeping = protected.union([incomingVideoId])
+        let (candidates, byId) = trimCandidates(in: files, protecting: keeping, destinationPath: destinationPath)
+        let plan = CacheAdmissionPlanner.plan(currentBytes: currentBytes, incomingBytes: incomingBytes, limitBytes: limitBytes,
+                                              candidates: candidates, protecting: keeping)
+        guard plan.admitted else { return discard(sizeBytes) }
+        let removed = removeVideos(plan.ids.compactMap { byId[$0] }, reason: "Cache admission")
+
+        // An unlink may have failed, or the file being replaced may have
+        // disappeared during eviction. Only credit what is on disk now.
+        guard let remaining = shallowFileSizes(of: folder) else {
+            errorLog("Cache admission: could not measure cache after eviction for \(incomingVideoId) — discarded")
+            return false
+        }
+        let sizeNow = remaining.values.reduce(0, +)
+        let replacing = destinationPath.flatMap { remaining[$0] } ?? 0
+        guard sizeNow - replacing <= limitBytes - incomingBytes else { return discard(sizeNow) }
+        debugLog("Cache admission: evicted \(removed.removed) video(s) / \(String(format: "%.1f", Double(removed.bytes) / 1e9)) GB to admit \(incomingVideoId) (\(usage(sizeNow)))")
+        return true
     }
 
 }
@@ -837,6 +958,30 @@ enum CacheTrimPlanner {
             }
         }
         return Result(ids: ids, bytes: freed, reachedTarget: remaining <= targetBytes)
+    }
+}
+
+/// A download is admitted only if its entire file fits after eviction.
+enum CacheAdmissionPlanner {
+    struct Result: Equatable {
+        let ids: [String]
+        let bytes: Int
+        let admitted: Bool
+    }
+
+    static func plan(currentBytes: Int, incomingBytes: Int, limitBytes: Int,
+                     candidates: [CacheTrimPlanner.Candidate], protecting: Set<String>) -> Result {
+        let rejected = Result(ids: [], bytes: 0, admitted: false)
+        guard incomingBytes <= limitBytes else { return rejected }
+        let trim = CacheTrimPlanner.plan(currentBytes: currentBytes, targetBytes: limitBytes - incomingBytes,
+                                         candidates: candidates, protecting: protecting)
+        guard trim.reachedTarget else { return rejected }
+        return Result(ids: trim.ids, bytes: trim.bytes, admitted: true)
+    }
+
+    static func canQueue(currentBytes: Int, pendingBytes: Int, estimateBytes: Int, limitBytes: Int) -> Bool {
+        guard currentBytes <= limitBytes, pendingBytes <= limitBytes - currentBytes else { return false }
+        return estimateBytes <= limitBytes - currentBytes - pendingBytes
     }
 }
 
