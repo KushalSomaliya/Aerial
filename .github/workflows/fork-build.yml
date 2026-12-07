@@ -48,7 +48,7 @@ jobs:
           tree = ET.parse(scheme)
           for action in tree.findall("./BuildAction/PreActions/ExecutionAction/ActionContent"):
               if "BuildNumber.xcconfig" in action.get("scriptText", ""):
-                  action.set("scriptText", "")
+                  action.set("scriptText", "exit 0")
           tree.write(scheme, encoding="utf-8", xml_declaration=True)
           PY
 
