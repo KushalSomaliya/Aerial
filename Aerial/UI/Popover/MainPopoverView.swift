@@ -109,7 +109,7 @@ struct MainPopoverView: View {
                     if let handler = AppDelegate.shared?.sparkleGentleDelegate.immediateInstallHandler {
                         handler()
                     } else {
-                        AppDelegate.shared?.sparkleController.updater.checkForUpdates()
+                        AppDelegate.shared?.sparkleController?.updater.checkForUpdates()
                     }
                 })
             }

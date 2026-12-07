@@ -71,6 +71,11 @@ struct AutoUpdatesPanel: View {
     }
 
     var body: some View {
+        #if FORK_BUILD
+        Text("Update checks are disabled for this fork. To update Aerial, install a new build from your fork’s GitHub Actions.")
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(24)
+        #else
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 // Header
@@ -233,6 +238,7 @@ struct AutoUpdatesPanel: View {
         .onReceive(lastCheckPublisher) { newValue in
             lastCheckDate = newValue
         }
+        #endif
     }
 
     // MARK: - Private Methods

@@ -69,7 +69,7 @@ final class UpdaterMenuState: ObservableObject {
     private var cancellable: AnyCancellable?
 
     private init() {
-        guard let updater = AppDelegate.shared?.sparkleController.updater else { return }
+        guard let updater = AppDelegate.shared?.sparkleController?.updater else { return }
         cancellable = updater.publisher(for: \.canCheckForUpdates)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] value in self?.canCheckForUpdates = value }
@@ -81,7 +81,7 @@ private struct CheckForUpdatesMenuItem: View {
 
     var body: some View {
         Button("Check for Updates…") {
-            AppDelegate.shared?.sparkleController.updater.checkForUpdates()
+            AppDelegate.shared?.sparkleController?.updater.checkForUpdates()
         }
         .disabled(!state.canCheckForUpdates)
     }

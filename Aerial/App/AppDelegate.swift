@@ -23,10 +23,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Sparkle
     let sparkleGentleDelegate = SparkleGentleDelegate()
-    var sparkleController : SPUStandardUpdaterController
+    let sparkleController: SPUStandardUpdaterController?
 
     override init() {
+        #if FORK_BUILD
+        sparkleController = nil
+        #else
         sparkleController = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: sparkleGentleDelegate, userDriverDelegate: sparkleGentleDelegate)
+        #endif
         super.init()
         AppDelegate.shared = self
 
@@ -314,11 +318,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         checkAndCleanupMistakenFolder()
 
         // Start Sparkle updater explicitly so we can catch and log errors
-        do {
-            try sparkleController.updater.start()
-            debugLog("Sparkle updater started successfully")
-        } catch {
-            errorLog("Sparkle updater failed to start: \(error)")
+        if let sparkleController {
+            do {
+                try sparkleController.updater.start()
+                debugLog("Sparkle updater started successfully")
+            } catch {
+                errorLog("Sparkle updater failed to start: \(error)")
+            }
         }
 
         // Status item + popover (menu-bar presentation) — or nothing but
