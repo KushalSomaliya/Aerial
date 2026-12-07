@@ -296,6 +296,8 @@ class DownloadCoordinator {
             return
         }
 
+        Cache.enforceSizeLimit(protecting: WallpaperStatusMonitor.nowPlayingVideoIds())
+
         if Cache.hasSomeFreeSpace() {
             debugLog("DownloadCoordinator: scheduled fill (cache has free space)")
             evaluateAndDownload()

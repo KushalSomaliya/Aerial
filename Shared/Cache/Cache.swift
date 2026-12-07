@@ -907,6 +907,23 @@ struct Cache {
         return true
     }
 
+    // MARK: - Scheduled over-limit cleanup
+
+    static func enforceSizeLimit(protecting protected: Set<String>) {
+        guard PrefsCache.enableManagement, !PrefsCache.unlimitedCache, isAvailable,
+              let files = shallowFileSizes(of: URL(fileURLWithPath: path)) else { return }
+        let currentBytes = files.values.reduce(0, +)
+        let limitBytes = Int(PrefsCache.cacheLimit * 1_000_000_000)
+        guard currentBytes > limitBytes else { return }
+
+        // Even a partial trim helps when protected files alone exceed the limit.
+        let (candidates, byId) = trimCandidates(in: files, protecting: protected)
+        let plan = CacheTrimPlanner.plan(currentBytes: currentBytes, targetBytes: limitBytes,
+                                         candidates: candidates, protecting: protected)
+        let removed = removeVideos(plan.ids.compactMap { byId[$0] }, reason: "Cache limit")
+        debugLog("Cache limit: over by \(String(format: "%.1f", Double(currentBytes - limitBytes) / 1e9)) GB, evicted \(removed.removed) video(s) / \(String(format: "%.1f", Double(removed.bytes) / 1e9)) GB, size now \(String(format: "%.1f", size())) GB (limit \(String(format: "%.1f", PrefsCache.cacheLimit)) GB)")
+    }
+
 }
 
 /// Pure "what to delete" for a manual cache trim — no filesystem, no
