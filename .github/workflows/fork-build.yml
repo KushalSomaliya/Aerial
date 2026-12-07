@@ -1,0 +1,133 @@
+name: Build Aerial fork
+
+'on':
+  workflow_dispatch:
+  push:
+    branches: [fork/build]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # For an older SDK, change these together to macos-26 and /Applications/Xcode_26.6.app.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DERIVED_DATA: ${{ github.workspace }}/build/DerivedData
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select build number
+        run: |
+          xcodebuild -version
+          number=$(date -u '+%y%m%d.%H%M')
+          if [[ ! "$number" > "261119.1752" ]]; then
+            echo "::error::UTC build number $number must exceed 261119.1752"
+            exit 1
+          fi
+          echo "BUILD_NUMBER=$number" >> "$GITHUB_ENV"
+
+          # The upstream scheme writes a local-time build number into the checkout.
+          # Suppress just that pre-action in CI so both xcconfigs stay untouched.
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          scheme = Path("Aerial.xcodeproj/xcshareddata/xcschemes/Aerial.xcscheme")
+          tree = ET.parse(scheme)
+          for action in tree.findall("./BuildAction/PreActions/ExecutionAction/ActionContent"):
+              if "BuildNumber.xcconfig" in action.get("scriptText", ""):
+                  action.set("scriptText", "")
+          tree.write(scheme, encoding="utf-8", xml_declaration=True)
+          PY
+
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies -project Aerial.xcodeproj -scheme Aerial \
+            -derivedDataPath "$DERIVED_DATA" -onlyUsePackageVersionsFromResolvedFile
+
+      - name: Build Release
+        run: |
+          xcodebuild build -project Aerial.xcodeproj -scheme Aerial -configuration Release \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath "$DERIVED_DATA" \
+            -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64 \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            MARKETING_VERSION=4.1.12 CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            'OTHER_SWIFT_FLAGS=$(inherited) -D FORK_BUILD'
+
+      - name: Sign embedded Sparkle helpers and reseal the app
+        run: |
+          cd "$DERIVED_DATA/Build/Products/Release"
+          frameworks=Aerial.app/Contents/Frameworks
+          sparkle="$frameworks/Sparkle.framework/Versions/Current"
+          # SwiftPM supplies a binary framework. ARCHS governs compilation, but
+          # embedded prebuilt helpers can still contain an Intel slice.
+          for binary in "$sparkle"/{Sparkle,Autoupdate,Updater.app/Contents/MacOS/Updater,XPCServices/*.xpc/Contents/MacOS/*}; do
+            if [[ "$(lipo -archs "$binary")" != arm64 ]]; then
+              lipo "$binary" -thin arm64 -output "$binary"
+            fi
+          done
+
+          # Keep each component's own entitlements and runtime settings. Signing
+          # from the leaves out regenerates every seal affected by a changed child.
+          for unit in "$sparkle"/XPCServices/*.xpc "$sparkle/Autoupdate" "$sparkle/Updater.app" \
+                      "$frameworks/Sparkle.framework" Aerial.app; do
+            codesign --force --sign - --timestamp=none \
+              --preserve-metadata=identifier,entitlements,flags,runtime "$unit"
+          done
+
+      - name: Verify the signed products and package Aerial
+        run: |
+          cd "$DERIVED_DATA/Build/Products/Release"
+          extension=Aerial.app/Contents/Extensions/Aerial4WallpaperExtension.appex
+          adapter=Aerial.app/Contents/Frameworks/MediaRemoteAdapter.framework
+          codesign --verify --deep --strict --verbose=2 Aerial.app
+          codesign --verify --deep --strict --verbose=2 "$extension"
+          # Xcode signs the extension as a target and the adapter on copy.
+          codesign -dv --verbose=4 "$adapter" 2>&1 | grep -Fx 'Signature=adhoc'
+          for bundle in Aerial.app "$extension"; do
+            details=$(codesign -dv --verbose=4 "$bundle" 2>&1)
+            echo "$details"
+            grep -Fx 'Signature=adhoc' <<< "$details"
+            codesign -d --entitlements - "$bundle"
+            plist="$bundle/Contents/Info.plist"
+            for key in CFBundleShortVersionString CFBundleVersion LSMinimumSystemVersion; do
+              echo "$key=$(plutil -extract "$key" raw "$plist")"
+            done
+            [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == 4.1.12 ]]
+            [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "$BUILD_NUMBER" ]]
+            binary=$(plutil -extract CFBundleExecutable raw "$plist")
+            [[ "$(lipo -archs "$bundle/Contents/MacOS/$binary")" == arm64 ]]
+          done
+          ditto -c -k --keepParent Aerial.app Aerial-fork.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aerial-fork-${{ github.sha }}
+          path: build/DerivedData/Build/Products/Release/Aerial-fork.zip
+          if-no-files-found: error
+          compression-level: 0
+
+      # BUNDLE_LOADER points to TEST_HOST inside Aerial.app. The app skips its
+      # wizard for XCTest, but AppKit startup on a headless host can still fail.
+      - name: Run app-hosted unit tests
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          xcodebuild test -project Aerial.xcodeproj -scheme Aerial -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' -only-testing:AerialTests \
+            -derivedDataPath "$DERIVED_DATA" -onlyUsePackageVersionsFromResolvedFile \
+            ARCHS=arm64 CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            MARKETING_VERSION=4.1.12 CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            'OTHER_SWIFT_FLAGS=$(inherited) -D FORK_BUILD'
