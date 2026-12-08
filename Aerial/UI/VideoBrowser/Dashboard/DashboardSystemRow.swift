@@ -53,6 +53,9 @@ struct DashboardSystemRow: View {
         .onReceive(NotificationCenter.default.publisher(for: .showRestartWallpaperButtonDidChange)) { notification in
             showRestartButton = (notification.object as? Bool) ?? Preferences.showRestartWallpaperButton
         }
+        .onReceive(NotificationCenter.default.publisher(for: .screensaverHandledDidChange)) { notification in
+            screensaverHandled = (notification.object as? Bool) ?? WallpaperControl.shared.currentScreensaverHandled
+        }
     }
 
     private func restartWallpaperAgent() {
@@ -72,7 +75,9 @@ struct DashboardSystemRow: View {
 
     private var screensaverDescription: String {
         if !screensaverHandled {
-            return String(localized: "Aerial leaves the screensaver to macOS.")
+            return isScreensaverSet
+                ? String(localized: "Aerial is still the screensaver chosen in macOS. Choose another one in System Settings.")
+                : String(localized: "Aerial leaves the screensaver to macOS.")
         }
         return isScreensaverSet
             ? String(localized: "Aerial runs as your screensaver via the wallpaper extension.")

@@ -352,6 +352,8 @@ struct Preferences {
 extension Notification.Name {
     static let popoverSolidBackgroundDidChange = Notification.Name("com.glouel.aerial.popoverSolidBackgroundDidChange")
     static let showRestartWallpaperButtonDidChange = Notification.Name("com.glouel.aerial.showRestartWallpaperButtonDidChange")
+    /// Carries the new value of the screensaver handling setting.
+    static let screensaverHandledDidChange = Notification.Name("com.glouel.aerial.screensaverHandledDidChange")
 }
 
 // MARK: - Legacy Property Wrappers (Deprecated)

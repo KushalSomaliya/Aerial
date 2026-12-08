@@ -387,6 +387,9 @@ final class WallpaperControl: @unchecked Sendable {
         mutate("setScreensaverHandled(\(handled))") { state in
             guard handled != state.screensaverHandled else { return false }
             state.screensaverHandled = handled
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .screensaverHandledDidChange, object: handled)
+            }
             return true
         }
     }
@@ -906,6 +909,11 @@ final class WallpaperControl: @unchecked Sendable {
     /// app.txt with the 🖼 signature.
     @discardableResult
     private static func setAerial(slots: Set<WallpaperSlot>) async -> Bool {
+        if slots.contains(.screensaver) {
+            // Asking for Aerial as the screensaver opts back into handling it.
+            // Do this before the write so its return can't undo a later opt-out.
+            shared.setScreensaverHandled(true)
+        }
         let label = WallpaperSlot.allCases.filter(slots.contains).map(\.rawValue).joined(separator: "+")
         // PaperSaverKit restarts WallpaperAgent itself, waits for it and
         // verifies: the missing-extension check stands down meanwhile (a
@@ -924,10 +932,6 @@ final class WallpaperControl: @unchecked Sendable {
                     bundleID: aerial4BundleID, configuration: token, slots: slots)
             }
             debugLog("🖼 Aerial4 set as \(label): \(outcome)")
-            if slots.contains(.screensaver) {
-                // Choosing Aerial as the screensaver opts back into handling it.
-                shared.setScreensaverHandled(true)
-            }
             shared.refreshDesktopWallpaperActivation(reason: "setAerial(\(label))")
             // That restart is the one an update needs in screen saver only.
             WallpaperExtensionHealth.noteSelectionRestartedAgent()

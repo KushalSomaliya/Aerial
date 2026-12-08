@@ -75,6 +75,14 @@ struct SaverHandlingRuleTests {
         #expect(SaverHandlingRule.appliesFallback(active: false, handled: true))
         #expect(SaverHandlingRule.appliesFallback(active: false, handled: false))
     }
+
+    @Test("lock screen presentation requires a locked window and screensaver handling")
+    func lockScreenPresents() {
+        #expect(!SaverHandlingRule.lockScreenPresents(lockedCount: 0, handled: false))
+        #expect(!SaverHandlingRule.lockScreenPresents(lockedCount: 0, handled: true))
+        #expect(!SaverHandlingRule.lockScreenPresents(lockedCount: 2, handled: false))
+        #expect(SaverHandlingRule.lockScreenPresents(lockedCount: 2, handled: true))
+    }
 }
 
 @Suite("Desktop wallpaper activation in the control file")

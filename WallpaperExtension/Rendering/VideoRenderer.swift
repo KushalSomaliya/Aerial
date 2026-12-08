@@ -111,10 +111,16 @@ final class VideoRenderer: @unchecked Sendable {
     private var screensaverActiveFromNotification = false
 
     /// Count of wallpapers on this renderer currently in the system's
-    /// `locked` presentation mode. The lock/login screen displays the
-    /// wallpaper — it must never sit on a paused frame. Mirrors the
-    /// screensaver count; driven by update()'s lock transitions.
+    /// `locked` presentation mode. Mirrors the screensaver count;
+    /// driven by update()'s lock transitions.
     private var lockedScreenCount = 0
+
+    /// Whether the lock screen uses screensaver playback. Read on `queue`.
+    private var lockScreenPresenting: Bool {
+        guard lockedScreenCount > 0 else { return false }
+        return SaverHandlingRule.lockScreenPresents(lockedCount: lockedScreenCount,
+                                                    handled: WallpaperControlListener.shared.currentScreensaverHandled)
+    }
 
     /// Playback rate for the lock/login (wake-from-sleep) screen. Kept
     /// as its own constant — separate from the screensaver's 1.0× — so
@@ -123,13 +129,13 @@ final class VideoRenderer: @unchecked Sendable {
     private static let lockedScreenRate: Double = 1.0
 
     /// The never-pause invariant: while the screensaver is presenting
-    /// (and not already in its exit window) or the lock screen is up,
+    /// (and not already in its exit window) or a handled lock screen is up,
     /// user/coverage/battery pauses are inhibited — the reasons stay
     /// recorded and re-land automatically at exit via
     /// `reassertPlaybackState()`. `.policy` bypasses this (see
     /// `effectivePaused`).
     private var pauseInhibited: Bool {
-        ((screensaverSubscriberCount > 0 || screensaverActiveFromNotification) && !screensaverRateSuspended) || lockedScreenCount > 0
+        ((screensaverSubscriberCount > 0 || screensaverActiveFromNotification) && !screensaverRateSuspended) || lockScreenPresenting
     }
 
     /// Pause INTENT resolved against the never-pause inhibitors:
@@ -142,11 +148,11 @@ final class VideoRenderer: @unchecked Sendable {
 
     /// Rate the timebase should actually run at. Precedence: an active
     /// screensaver (1.0×, unless in its exit window) wins; then the
-    /// lock/login screen (`lockedScreenRate`); otherwise the wallpaper's
+    /// handled lock/login screen (`lockedScreenRate`); otherwise the wallpaper's
     /// cinematic `nominalRate`. Read on `queue`.
     private var effectiveRate: Double {
         if (screensaverSubscriberCount > 0 || screensaverActiveFromNotification) && !screensaverRateSuspended { return 1.0 }
-        if lockedScreenCount > 0 { return Self.lockedScreenRate }
+        if lockScreenPresenting { return Self.lockedScreenRate }
         return nominalRate
     }
 
