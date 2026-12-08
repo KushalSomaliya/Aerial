@@ -689,8 +689,7 @@ class UpgradePromptWindowController: NSWindowController {
     /// Show modally and call `onComplete` after the last page's Continue.
     func showModal(onComplete: @escaping () -> Void) {
         self.onComplete = onComplete
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if let window { MainActor.assumeIsolated { WindowFronting.front(window) } }
         NSApp.runModal(for: window!)
     }
 

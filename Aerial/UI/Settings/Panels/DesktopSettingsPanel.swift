@@ -61,7 +61,10 @@ struct DesktopSettingsPanel: View {
     /// Reverse status channel — drives the Troubleshooting box's
     /// "running extension version" line.
     @ObservedObject private var statusMonitor = WallpaperStatusMonitor.shared
-    @State private var isRestartingAgent = false
+    /// Process-wide (see `AgentRestartActivity`): survives this view being
+    /// unmounted and remounted while a restart runs.
+    @ObservedObject private var restartActivity = AgentRestartActivity.shared
+    private var isRestartingAgent: Bool { restartActivity.inFlight }
     /// Mirror of `Preferences.showRestartWallpaperButton` — the
     /// Troubleshooting checkbox that adds a restart button to the menu
     /// bar popover and the Home dashboard.
@@ -206,7 +209,7 @@ struct DesktopSettingsPanel: View {
                             Text("Coverage threshold")
                                 .font(.system(size: 14))
                             Spacer()
-                            Text("\(Int(autoPauseThreshold * 100))%")
+                            Text(OverlayNumberFormat.percent(Int(autoPauseThreshold * 100)))
                                 .font(.system(size: 14, weight: .medium))
                                 .monospacedDigit()
                                 .frame(width: 40, alignment: .trailing)
@@ -245,7 +248,7 @@ struct DesktopSettingsPanel: View {
                                         .font(.system(size: 12))
                                         .foregroundColor(.secondary)
                                         .frame(maxWidth: 160, alignment: .leading)
-                                    Text("\(Int(screen.coverage * 100))%")
+                                    Text(OverlayNumberFormat.percent(Int(screen.coverage * 100)))
                                         .font(.system(size: 12))
                                         .monospacedDigit()
                                         .foregroundColor(.secondary)
@@ -305,7 +308,7 @@ struct DesktopSettingsPanel: View {
                             .font(.system(size: 12))
                             .lineLimit(1)
                             .frame(maxWidth: 160, alignment: .leading)
-                        Text("\(Int(app.coverage * 100))%")
+                        Text(OverlayNumberFormat.percent(Int(app.coverage * 100)))
                             .font(.system(size: 12))
                             .monospacedDigit()
                             .foregroundColor(.secondary)
@@ -538,7 +541,7 @@ struct DesktopSettingsPanel: View {
                             Text("Blur")
                                 .font(.system(size: 14))
                             Spacer()
-                            Text("\(Int((menuBarBlurAmount * 100).rounded()))%")
+                            Text(OverlayNumberFormat.percent(Int((menuBarBlurAmount * 100).rounded())))
                                 .font(.system(size: 14, weight: .medium))
                                 .monospacedDigit()
                                 .frame(width: 40, alignment: .trailing)
@@ -553,7 +556,7 @@ struct DesktopSettingsPanel: View {
                             Text("Tint strength")
                                 .font(.system(size: 14))
                             Spacer()
-                            Text("\(Int((menuBarBlurStrength * 100).rounded()))%")
+                            Text(OverlayNumberFormat.percent(Int((menuBarBlurStrength * 100).rounded())))
                                 .font(.system(size: 14, weight: .medium))
                                 .monospacedDigit()
                                 .frame(width: 40, alignment: .trailing)
@@ -662,9 +665,7 @@ struct DesktopSettingsPanel: View {
 
     private func restartWallpaperAgent() {
         Task { @MainActor in
-            isRestartingAgent = true
             await WallpaperExtensionHealth.restartAgentAndReload(reason: "Settings → Wallpaper button")
-            isRestartingAgent = false
         }
     }
 

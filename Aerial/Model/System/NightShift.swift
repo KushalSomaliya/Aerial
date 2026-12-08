@@ -17,7 +17,9 @@ struct NightShift {
     // MARK: Night Shift
 
     // swiftlint:disable:next large_tuple
-    static func getInformation() -> (Bool, sunrise: Date?, sunset: Date?, error: String?) {
+    /// `quiet` mirrors the extension's copy (which logs); nothing is
+    /// logged here either way.
+    static func getInformation(quiet: Bool = false) -> (Bool, sunrise: Date?, sunset: Date?, error: String?) {
         if isNightShiftDataCached {
             return (nightShiftAvailable,
                     nightShiftAvailable ? nightShiftSunrise : nil,

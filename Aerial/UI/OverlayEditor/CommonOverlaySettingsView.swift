@@ -75,7 +75,7 @@ struct CommonOverlaySettingsView: View {
 
             // Opacity
             VStack(alignment: .leading, spacing: 4) {
-                Text("Opacity: \(Int(instance.opacity * 100))%")
+                Text("Opacity: \(OverlayNumberFormat.percent(Int(instance.opacity * 100)))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Slider(value: $instance.opacity, in: 0...1, step: 0.01)

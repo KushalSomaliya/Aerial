@@ -182,7 +182,7 @@ struct VideoInspectorView: View {
                         .frame(width: 20, height: 20)
                         .rotationEffect(.degrees(-90))
                 }
-                Text("Downloading \(Int(progress * 100))%...")
+                Text("Downloading \(OverlayNumberFormat.percent(Int(progress * 100)))...")
                     .font(.system(size: 13))
             }
             .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
@@ -265,7 +265,7 @@ struct VideoInspectorView: View {
 
             if video.contentLength > 0 {
                 let mb = Double(video.contentLength) / 1_048_576
-                infoRow("Size", String(format: "%.1f MB", mb))
+                infoRow("Size", "\(OverlayNumberFormat.decimal(mb, places: 1)) MB")
             }
 
             if video.isAvailableOffline {
@@ -286,7 +286,7 @@ struct VideoInspectorView: View {
                     case .downloading(let progress):
                         Image(systemName: "arrow.down.circle")
                             .foregroundColor(.aerial)
-                        Text("Downloading \(Int(progress * 100))%...")
+                        Text("Downloading \(OverlayNumberFormat.percent(Int(progress * 100)))...")
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
                     case .queued:

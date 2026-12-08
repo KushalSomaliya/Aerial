@@ -190,13 +190,13 @@ struct CacheSettingsPanel: View {
 
     private var diskUsageLegend: some View {
         HStack(spacing: 16) {
-            legendItem(color: .indigo, label: "Cache: \(String(format: "%.1f", cacheSize)) GB")
+            legendItem(color: .indigo, label: "Cache: \(OverlayNumberFormat.decimal(cacheSize, places: 1)) GB")
             if !unlimitedCache {
                 let over = cacheSize - cacheLimit
                 if over > 0.05 {
-                    legendItem(color: .orange, label: "Over by \(String(format: "%.1f", over)) GB")
+                    legendItem(color: .orange, label: "Over by \(OverlayNumberFormat.decimal(over, places: 1)) GB")
                 } else {
-                    legendItem(color: .gray.opacity(0.3), label: "Free: \(String(format: "%.1f", max(0, -over))) GB")
+                    legendItem(color: .gray.opacity(0.3), label: "Free: \(OverlayNumberFormat.decimal(max(0, -over), places: 1)) GB")
                 }
             }
         }
@@ -230,7 +230,7 @@ struct CacheSettingsPanel: View {
             }
             let count = plan.videos.count
             let videosText = count == 1 ? String(localized: "1 video") : String(localized: "\(count) videos")
-            let gigabytes = String(format: "%.1f", Double(plan.bytes) / 1e9)
+            let gigabytes = OverlayNumberFormat.decimal(Double(plan.bytes) / 1e9, places: 1)
             alert.messageText = String(localized: "Trim the cache to \(Int(limit)) GB?")
             alert.informativeText = String(localized: "This will delete \(videosText) (\(gigabytes) GB), oldest first. Favourites and the videos playing right now are kept. Deleted videos can be downloaded again later.")
             alert.alertStyle = .warning
@@ -260,7 +260,7 @@ struct CacheSettingsPanel: View {
             Circle()
                 .fill(Color.mint)
                 .frame(width: 8, height: 8)
-            Text("Expansion packs: \(String(format: "%.1f", packsSize)) GB — stored beside the cache, not counted in the limit")
+            Text("Expansion packs: \(OverlayNumberFormat.decimal(packsSize, places: 1)) GB — stored beside the cache, not counted in the limit")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
         }
@@ -1337,7 +1337,7 @@ private struct MoveExpansionsSheet: View {
                         Text(pack.name)
                             .font(.system(size: 14, weight: .semibold))
                         Spacer()
-                        Text(String(format: "%.1f GB", pack.sizeGB))
+                        Text("\(OverlayNumberFormat.decimal(pack.sizeGB, places: 1)) GB")
                             .font(.system(size: 13, design: .monospaced))
                             .foregroundColor(.secondary)
                     }

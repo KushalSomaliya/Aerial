@@ -119,7 +119,7 @@ struct Aerial4WallpaperPanel: View {
                         WallpaperControl.shared.setSpeed(newValue)
                     }
                     .frame(maxWidth: 360)
-                Text(String(format: "%.2f×", speed))
+                Text("\(OverlayNumberFormat.decimal(Double(speed), places: 2))×")
                     .font(.system(.body, design: .monospaced))
                     .foregroundColor(.secondary)
                     .frame(width: 56, alignment: .trailing)

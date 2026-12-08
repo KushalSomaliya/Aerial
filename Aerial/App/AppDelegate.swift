@@ -26,6 +26,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     let sparkleController: SPUStandardUpdaterController?
 
     override init() {
+        // Before anything resolves a localized string: the interface
+        // language is fixed at the bundle's first lookup.
+        UILanguageOverride.applyAtLaunch()
+
         #if FORK_BUILD
         sparkleController = nil
         #else
@@ -273,6 +277,14 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             _ = WallpaperStatusMonitor.shared
             WallpaperAutoPauseCoordinator.shared.start()
+            // No extension running while Aerial is the wallpaper (or, once
+            // per update, the screen saver): WallpaperAgent holds a dead
+            // proxy and needs a restart. A launch at login, or soon after
+            // boot, gives the agent a minute to start the extension first.
+            WallpaperExtensionHealth.registerSaverFallbackCheck()
+            WallpaperExtensionHealth.scheduleMissingExtensionCheck(
+                loginLaunch: AppPresentationController.shared.launchedAsLoginItem
+                    || ProcessInfo.processInfo.systemUptime < 180)
         }
 
         // Diagnostic: dump WallpaperAgent-band window geometry around

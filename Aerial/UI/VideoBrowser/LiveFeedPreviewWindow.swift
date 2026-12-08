@@ -26,13 +26,13 @@ final class LiveFeedPreviewWindowController: NSWindowController {
 
     static func show(for feed: LiveFeed) {
         if let existing = open[feed.id] {
-            existing.window?.makeKeyAndOrderFront(nil)
+            if let window = existing.window { MainActor.assumeIsolated { WindowFronting.front(window) } }
             return
         }
         let controller = LiveFeedPreviewWindowController(feed: feed)
         open[feed.id] = controller
         controller.showWindow(nil)
-        controller.window?.makeKeyAndOrderFront(nil)
+        if let window = controller.window { MainActor.assumeIsolated { WindowFronting.front(window) } }
     }
 
     private init(feed: LiveFeed) {

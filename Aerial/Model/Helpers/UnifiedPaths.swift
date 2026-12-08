@@ -177,7 +177,7 @@ struct UnifiedPaths {
             alert.alertStyle = .informational
             alert.icon = NSImage(named: NSImage.infoName)
             alert.addButton(withTitle: String(localized: "OK"))
-            alert.runModal()
+            WindowFronting.runModalFronted(alert)
         }
     }
 

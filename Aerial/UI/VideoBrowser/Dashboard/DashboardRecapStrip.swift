@@ -354,7 +354,7 @@ struct CacheRecapCard: View {
             HStack(spacing: 12) {
                 ring
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(loaded ? String(format: "%.1f GB", cacheGB) : String(localized: "Calculating…"))
+                    Text(loaded ? "\(OverlayNumberFormat.decimal(cacheGB, places: 1)) GB" : String(localized: "Calculating…"))
                         .font(.system(size: 17, weight: .semibold))
                     Text(budgetLine)
                         .font(.system(size: 12))
@@ -390,7 +390,7 @@ struct CacheRecapCard: View {
     private var budgetLine: String {
         let budget = unlimited ? String(localized: "Unlimited") : String(format: String(localized: "of %.0f GB"), limitGB)
         guard packsGB > 0.01 else { return budget }
-        return budget + String(format: String(localized: " · packs %.1f GB"), packsGB)
+        return budget + String(localized: " · packs \(OverlayNumberFormat.decimal(packsGB, places: 1)) GB")
     }
 
     /// Third line: how often cached videos are rotated, per the Cache settings.

@@ -275,8 +275,7 @@ final class ReleaseNotesWindowController: NSWindowController {
 
     static func show() {
         if let existing = current {
-            existing.window?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            if let window = existing.window { MainActor.assumeIsolated { WindowFronting.front(window) } }
             return
         }
         let hosting = NSHostingController(rootView: ReleaseNotesView())
@@ -290,6 +289,6 @@ final class ReleaseNotesWindowController: NSWindowController {
         let controller = ReleaseNotesWindowController(window: window)
         current = controller
         controller.showWindow(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        MainActor.assumeIsolated { WindowFronting.front(window) }
     }
 }
