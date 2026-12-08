@@ -147,7 +147,7 @@ struct LayoutSettingsPane: View {
             Text(label)
                 .frame(width: 70, alignment: .leading)
             Slider(value: value, in: range)
-            Text(String(format: "%.2f", value.wrappedValue))
+            Text(OverlayNumberFormat.decimal(Double(value.wrappedValue), places: 2))
                 .monospacedDigit()
                 .frame(width: 40, alignment: .trailing)
         }

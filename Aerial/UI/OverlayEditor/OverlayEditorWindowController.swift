@@ -151,8 +151,7 @@ class OverlayEditorWindowController: NSWindowController {
         debugLog("[OverlayEditor] showEditorWindow, window=\(String(describing: window))")
         window?.center()
         showWindow(nil)
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if let window { MainActor.assumeIsolated { WindowFronting.front(window) } }
 
         // Show palette on open if state says so
         if editorState?.showPalette == true {

@@ -13,6 +13,7 @@
 
 import AppKit
 import Foundation
+import PaperSaverKit
 import UniformTypeIdentifiers
 
 enum DiagnosticsExporter {
@@ -321,6 +322,18 @@ enum DiagnosticsExporter {
         }
         lines.append("Auto-restart sentinel: \(Preferences.agentRestartedForIdentity ?? "none")")
         lines.append("Wallpaper mode: \(Preferences.wallpaperMode) (chosen=\(Preferences.wallpaperModeChosen)), desktop wallpaper active: \(WallpaperControl.shared.desktopWallpaperActive)")
+        if let store = try? PaperSaverKit.PaperSaver().readStore() {
+            let current = WallpaperControl.aerialDesktop(in: store, targets: WallpaperControl.desktopTargetsNow(scope: .currentSpaces))
+            let all = WallpaperControl.aerialDesktop(in: store, targets: WallpaperControl.desktopTargetsNow(scope: .allSpaces))
+            lines.append("Desktop on current Spaces: \(current)")
+            lines.append("Desktop on all Spaces: \(all)")
+            lines.append("Store-wide desktop default is Aerial: \(WallpaperControl.isAerialSystemWallpaper() == true)")
+        } else {
+            lines.append("Desktop on Spaces: wallpaper store unreadable")
+        }
+        lines.append("Agent check sentinel: \(Preferences.agentCheckedForIdentity ?? "none")")
+        lines.append("Missing-extension check: \(WallpaperExtensionHealth.lastMissingExtensionNote); restarts this hour: \(WallpaperExtensionHealth.missingExtensionRestartsThisHour) of \(WallpaperExtensionHealth.missingExtensionRestartLimit)")
+        lines.append("Stale registrations: \(WallpaperExtensionHealth.lastRegistrationNote)")
         lines.append("Saver advance at launch: \(PrefsVideos.saverAdvanceAtLaunch)")
         lines.append(contentsOf: WallpaperStoreSummary.describeCurrentStore())
         lines.append("")

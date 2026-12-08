@@ -60,6 +60,7 @@ struct LocalVideoInfo: Identifiable, Equatable {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useKB, .useMB, .useGB]
         formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false   // "0 KB", not "Zero KB"
         return formatter.string(fromByteCount: fileSize)
     }
 

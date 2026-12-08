@@ -688,7 +688,7 @@ struct PathMigration {
         }
 
         let size = getContainerDataSize()
-        let sizeString = String(format: "%.1f GB", size)
+        let sizeString = "\(OverlayNumberFormat.decimal(Double(size), places: 1)) GB"
 
         return """
         We found \(sizeString) of Aerial data in the legacy container.

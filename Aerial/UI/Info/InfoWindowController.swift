@@ -37,7 +37,6 @@ class InfoWindowController: NSWindowController {
     func showAboutWindow() {
         window?.center()
         showWindow(nil)
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if let window { MainActor.assumeIsolated { WindowFronting.front(window) } }
     }
 }

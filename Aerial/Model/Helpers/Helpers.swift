@@ -15,7 +15,9 @@ struct Helpers {
         alert.alertStyle = .critical
         alert.icon = NSImage(named: NSImage.cautionName)
         alert.addButton(withTitle: button)
-        alert.runModal()
+        // These fire from startup checks: front the alert, or it opens
+        // behind whatever app is active.
+        WindowFronting.runModalFronted(alert)
     }
     
     static func showAlert(question: String, text: String, button1: String = String(localized: "OK"), button2: String = String(localized: "Cancel")) -> Bool {
@@ -28,7 +30,7 @@ struct Helpers {
         alert.addButton(withTitle: button2)
         
         alert.buttons[0].isHighlighted = true
-        return alert.runModal() == NSApplication.ModalResponse.alertFirstButtonReturn
+        return WindowFronting.runModalFronted(alert) == NSApplication.ModalResponse.alertFirstButtonReturn
     }
     
     static var version: String {

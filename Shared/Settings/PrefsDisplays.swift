@@ -38,6 +38,16 @@ enum ViewingMode: Int {
         case .mirrored:    return String(localized: "mirrored")
         }
     }
+
+    /// Fixed English name for logs and diagnostics, which stay unlocalized.
+    var logName: String {
+        switch self {
+        case .independent: return "independent"
+        case .cloned:      return "cloned"
+        case .spanned:     return "spanned"
+        case .mirrored:    return "mirrored"
+        }
+    }
 }
 
 struct PrefsDisplays {
@@ -128,6 +138,18 @@ struct PrefsDisplays {
         set(value) {
             intAspectMode = value.rawValue
         }
+    }
+
+    // Spanned by physical size
+    static var spannedPhysicalSize: Bool {
+        get { manager.getValue(forKeyPath: \.displays.spannedPhysicalSize) ?? false }
+        set { manager.setValue(newValue, forKeyPath: \.displays.spannedPhysicalSize) }
+    }
+
+    /// Entered diagonals in inches, by display UUID.
+    static var displayDiagonals: [String: Double] {
+        get { manager.getValue(forKeyPath: \.displays.displayDiagonals) ?? [:] }
+        set { manager.setValue(newValue.isEmpty ? nil : newValue, forKeyPath: \.displays.displayDiagonals) }
     }
 
     // Display margins

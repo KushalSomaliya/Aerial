@@ -30,7 +30,10 @@ struct DashboardSystemRow: View {
     /// notification: the Video Library window can stay open while the
     /// Settings checkbox is toggled.
     @State private var showRestartButton = Preferences.showRestartWallpaperButton
-    @State private var isRestartingAgent = false
+    /// Process-wide (see `AgentRestartActivity`): survives this view being
+    /// unmounted and remounted while a restart runs.
+    @ObservedObject private var restartActivity = AgentRestartActivity.shared
+    private var isRestartingAgent: Bool { restartActivity.inFlight }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -53,15 +56,13 @@ struct DashboardSystemRow: View {
 
     private func restartWallpaperAgent() {
         Task { @MainActor in
-            isRestartingAgent = true
             await WallpaperExtensionHealth.restartAgentAndReload(reason: "Home button")
-            isRestartingAgent = false
         }
     }
 
     /// Re-read whether Aerial4 is the active wallpaper / screensaver.
     private func refreshSetState() {
-        isWallpaperSet = (WallpaperControl.isAerialSystemWallpaper() == true)
+        isWallpaperSet = WallpaperControl.isAerialDesktopOnLiveSpace()
         isScreensaverSet = (WallpaperControl.isAerialSystemScreensaver() == true)
     }
 

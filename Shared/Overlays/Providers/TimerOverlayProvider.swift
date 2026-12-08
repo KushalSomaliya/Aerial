@@ -49,24 +49,23 @@ private struct TimerOverlayContent: View {
     }
 
     private func formatComponents(from interval: TimeInterval, showSeconds: Bool) -> String {
-        var locale = Locale(identifier: (Locale.preferredLanguages.first ?? "en"))
-        if !PrefsAdvanced.ciOverrideLanguage.isEmpty {
-            locale = Locale(identifier: PrefsAdvanced.ciOverrideLanguage)
-        }
+        let locale = overlayDisplayLocale()
+        let formatter: DateComponentsFormatter = OverlayFormatters.shared("timer|\(showSeconds)|\(locale.identifier)") {
+            var calendar = Calendar.current
+            calendar.locale = locale
 
-        var calendar = Calendar.current
-        calendar.locale = locale
+            let formatter = DateComponentsFormatter()
+            formatter.calendar = calendar
+            formatter.unitsStyle = .full
 
-        let formatter = DateComponentsFormatter()
-        formatter.calendar = calendar
-        formatter.unitsStyle = .full
-
-        if showSeconds {
-            formatter.allowedUnits = [.hour, .minute, .second]
-            formatter.maximumUnitCount = 3
-        } else {
-            formatter.allowedUnits = [.hour, .minute]
-            formatter.maximumUnitCount = 2
+            if showSeconds {
+                formatter.allowedUnits = [.hour, .minute, .second]
+                formatter.maximumUnitCount = 3
+            } else {
+                formatter.allowedUnits = [.hour, .minute]
+                formatter.maximumUnitCount = 2
+            }
+            return formatter
         }
 
         return formatter.string(from: max(interval, 0)) ?? String(localized: "0 seconds")
