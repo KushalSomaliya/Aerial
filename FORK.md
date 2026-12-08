@@ -1,6 +1,6 @@
 # Personal Aerial build
 
-GitHub Actions builds Aerial 4.1.12 and its wallpaper extension for Apple silicon. The fork build disables Sparkle update checks, so install future fork builds from Actions. The app and extension keep their upstream bundle identifiers and use the existing data in `/Users/Shared/Aerial`.
+GitHub Actions builds Aerial 4.2.0 and its wallpaper extension for Apple silicon. The fork build disables Sparkle update checks, so install future fork builds from Actions. The app and extension keep their upstream bundle identifiers and use the existing data in `/Users/Shared/Aerial`.
 
 ## Build and install
 
