@@ -2,6 +2,12 @@
 
 GitHub Actions builds Aerial 4.2.0 and its wallpaper extension for Apple silicon. The fork build disables Sparkle update checks, so install future fork builds from Actions. The app and extension keep their upstream bundle identifiers and use the existing data in `/Users/Shared/Aerial`.
 
+## What this build changes
+
+- **Cache limit is a hard limit.** Downloads are budgeted against the limit, a finished download evicts old videos or is discarded, and an over-limit cache is trimmed on the hourly check. The download part is upstream pull request #216.
+- **"Aerial handles the screensaver" switch** (Settings › Screensaver, also on the Home screensaver card). Off means Aerial is only the wallpaper: it does not switch to screensaver playback when another screensaver starts or on the lock screen, and it stops asking to be set as the screensaver. Default on, which is upstream's behaviour.
+- **No Sparkle update checks.**
+
 ## Build and install
 
 1. Enable Actions on the fork if prompted. A push to `fork/build` starts a build. Once the workflow is also on the fork's default branch, you can select it in **Actions**, click **Run workflow**, and choose `fork/build`. [GitHub manual runs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
