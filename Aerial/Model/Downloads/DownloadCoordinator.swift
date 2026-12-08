@@ -354,7 +354,14 @@ class DownloadCoordinator {
             return
         }
 
-        Cache.enforceSizeLimit(protecting: WallpaperStatusMonitor.nowPlayingVideoIds())
+        let trimmed = Cache.enforceSizeLimit(protecting: WallpaperStatusMonitor.nowPlayingVideoIds())
+        func refreshAfterTrim() {
+            guard trimmed > 0 else { return }
+            DispatchQueue.main.async {
+                PlaylistManager.shared.regenerateAll()
+                NotificationCenter.default.post(name: Self.downloadDidCompleteNotification, object: nil)
+            }
+        }
 
         if Cache.hasSomeFreeSpace() {
             debugLog("DownloadCoordinator: scheduled fill (cache has free space)")
@@ -365,11 +372,13 @@ class DownloadCoordinator {
         // Cache is full — only rotate if the user opted into a cadence.
         guard PrefsCache.cachePeriodicity != .never else {
             debugLog("DownloadCoordinator: cache full, Replace=Never, skipping")
+            refreshAfterTrim()
             return
         }
 
         guard cadenceElapsedSinceLastRotation() else {
             debugLog("DownloadCoordinator: cache full, cadence not yet elapsed")
+            refreshAfterTrim()
             return
         }
 
@@ -377,6 +386,7 @@ class DownloadCoordinator {
         // the cadence window — defer, don't stamp.
         guard !VideoList.instance.videos.isEmpty else {
             debugLog("DownloadCoordinator: catalog empty — deferring rotation (not stamping lastRotationRun)")
+            refreshAfterTrim()
             return
         }
 
@@ -613,7 +623,8 @@ class DownloadCoordinator {
     /// to free anything but a download can't wait: the critical path (the
     /// user needs at least one playable video) and missing user playlist
     /// entries.
-    private func forceEvictOneForCritical() {
+    private func forceEvictOneForCritical(usage: Cache.FileSizes, pendingBytes: Int,
+                                          estimateBytes: Int, limitBytes: Int) -> Bool {
         // Same oldest-first order as every other evictor; additionally
         // skips hidden videos (they're the rotation's own first tier) and
         // whatever is on screen right now.
@@ -621,13 +632,19 @@ class DownloadCoordinator {
         let protected = WallpaperStatusMonitor.nowPlayingVideoIds()
         guard let video = Cache.evictionCandidates(olderThan: nil)
                 .first(where: { !hidden.contains($0.id) && !protected.contains($0.id) }),
-              let path = VideoCache.cachePath(forVideo: video)
-        else { return }
+              let path = VideoCache.cachePath(forVideo: video),
+              let victimBytes = usage[path],
+              CacheAdmissionPlanner.canQueueAfterEvicting(currentBytes: usage.bytes, victimBytes: victimBytes,
+                                                          pendingBytes: pendingBytes, estimateBytes: estimateBytes,
+                                                          limitBytes: limitBytes)
+        else { return false }
         do {
             try FileManager.default.removeItem(atPath: path)
             debugLog("DownloadCoordinator: force-evicted \(video.secondaryName) to make room for a required download")
+            return true
         } catch {
             errorLog("DownloadCoordinator: force-evict failed for \(video.secondaryName): \(error.localizedDescription)")
+            return false
         }
     }
 
@@ -709,33 +726,40 @@ class DownloadCoordinator {
         guard video.source.isCachable, !PrefsCache.unlimitedCache else { return true }
         let queuedIds = Set(VideoManager.sharedInstance.queuedVideoIds)
         guard !queuedIds.contains(video.id), !video.isAvailableOffline else { return false }
-        if required { ensureSpaceOnce() }
 
         // Read pending files before measuring disk use. A file that lands
         // between the two reads is conservatively counted in both.
         let pending = VideoList.instance.videos.filter {
             queuedIds.contains($0.id) && $0.source.isCachable && !$0.isAvailableOffline
         }
-        guard let usage = Cache.budgetUsage() else { return false }
+        guard var usage = Cache.budgetUsage() else { return false }
+        let fallbackBytes = usage.averageVideoBytes ?? 1_000_000_000
         func estimatedBytes(_ video: AerialVideo) -> Int {
-            video.contentLength > 0 ? video.contentLength : (usage.averageVideoBytes ?? 1_000_000_000)
+            video.contentLength > 0 ? video.contentLength : fallbackBytes
         }
         let pendingBytes = pending.reduce(0) { $0 + estimatedBytes($1) }
         let limitBytes = Int(PrefsCache.cacheLimit * 1_000_000_000)
         let estimate = estimatedBytes(video)
+        // Eviction can't help when reservations alone exhaust the budget.
+        guard CacheAdmissionPlanner.canQueue(currentBytes: 0, pendingBytes: pendingBytes,
+                                             estimateBytes: estimate, limitBytes: limitBytes) else {
+            onBudgetExhausted()
+            return false
+        }
+        if required, ensureSpaceOnce() {
+            guard let remaining = Cache.budgetUsage() else { return false }
+            usage = remaining
+        }
         if CacheAdmissionPlanner.canQueue(currentBytes: usage.bytes, pendingBytes: pendingBytes,
                                           estimateBytes: estimate, limitBytes: limitBytes) {
             return true
         }
-        // Eviction can't help when reservations alone exhaust the budget.
-        guard required, CacheAdmissionPlanner.canQueue(currentBytes: 0, pendingBytes: pendingBytes,
-                                                       estimateBytes: estimate, limitBytes: limitBytes)
-        else {
-            onBudgetExhausted()
-            return false
+        if required, forceEvictOneForCritical(usage: usage, pendingBytes: pendingBytes,
+                                              estimateBytes: estimate, limitBytes: limitBytes) {
+            return true
         }
-        forceEvictOneForCritical()
-        return canQueue(video, onBudgetExhausted: onBudgetExhausted)
+        onBudgetExhausted()
+        return false
     }
 
     private func logAutomaticBudgetOnce() {
@@ -774,14 +798,17 @@ class DownloadCoordinator {
     /// everything outdated in one pass, so later calls would be wasted
     /// directory walks — `freedThisCycle` collapses them to a no-op. Callers
     /// gate on `canFree` first, so this only runs when freeing is permitted.
-    private func ensureSpaceOnce() {
-        guard !freedThisCycle else { return }
-        guard !Cache.hasSomeFreeSpace() else { return }
-        guard canFreeSpaceThisCycle() else { return }
+    /// Returns true if the pass ran and the disk budget needs measuring again.
+    @discardableResult
+    private func ensureSpaceOnce() -> Bool {
+        guard !freedThisCycle else { return false }
+        guard !Cache.hasSomeFreeSpace() else { return false }
+        guard canFreeSpaceThisCycle() else { return false }
         if Cache.freeCache(protecting: WallpaperStatusMonitor.nowPlayingVideoIds()) > 0 {
             PrefsCache.lastRotationRun = Date()
         }
         freedThisCycle = true
+        return true
     }
 
     private func onDownloadBatchComplete() {

@@ -43,7 +43,8 @@ final class VideoDownload: NSObject, URLSessionDownloadDelegate {
     static let renditionChangedErrorMessage = "Rendition changed in flight — discarded"
 
     /// Error message used when the cache cannot admit a download.
-    /// `DownloadCoordinator` does not retry it.
+    /// `DownloadCoordinator` does not retry it. Critical picks pass over
+    /// the video for the same backoff as any transient failure.
     static let cacheLimitErrorMessage = "Cache limit — download discarded"
 
     weak var delegate: VideoDownloadDelegate?

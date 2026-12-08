@@ -453,12 +453,31 @@ struct Cache {
 
     // MARK: - Helpers
 
-    /// Directory enumeration can return a resolved folder path even when the
-    /// user's cache path contains a symlink. Keep the filename itself intact:
-    /// replacing a symlink unlinks the link, not the file it points to.
-    private static func cacheFileKey(_ path: String) -> String {
-        let url = URL(fileURLWithPath: path)
-        return url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent).path
+    struct FileSizes {
+        fileprivate let sizes: [String: Int]
+        fileprivate let caseSensitive: Bool
+
+        /// Directory enumeration can return a resolved folder path even when the
+        /// user's cache path contains a symlink. Keep the filename itself intact:
+        /// replacing a symlink unlinks the link, not the file it points to.
+        fileprivate func cacheFileKey(_ path: String) -> String {
+            let url = URL(fileURLWithPath: path)
+            let key = url.deletingLastPathComponent().resolvingSymlinksInPath().appendingPathComponent(url.lastPathComponent).path
+            return caseSensitive ? key : key.lowercased()
+        }
+
+        subscript(path: String) -> Int? { sizes[cacheFileKey(path)] }
+
+        var bytes: Int { sizes.values.reduce(0, +) }
+
+        var averageVideoBytes: Int? {
+            let movies = sizes.filter { URL(fileURLWithPath: $0.key).pathExtension == "mov" }
+            return movies.isEmpty ? nil : movies.values.reduce(0, +) / movies.count
+        }
+    }
+
+    private static func usesCaseSensitiveNames(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]).volumeSupportsCaseSensitiveNames) ?? false
     }
 
     /// Allocated bytes of the regular files directly inside `url`. The
@@ -467,19 +486,22 @@ struct Cache {
     /// must not count against its budget (`hasSomeFreeSpace` would
     /// otherwise evict cacheable videos to make room for packs it can
     /// never reclaim). Matches `clearCache` / the reaper, both shallow.
-    private static func shallowFileSizes(of url: URL, requiringComplete: Bool = true) -> [String: Int]? {
+    private static func shallowFileSizes(of url: URL, requiringComplete: Bool = true, caseSensitive: Bool? = nil) -> FileSizes? {
+        let folder = url.resolvingSymlinksInPath()
+        let sensitive = caseSensitive ?? usesCaseSensitiveNames(folder)
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .totalFileAllocatedSizeKey]
         let entries: [URL]
         do {
+            // Follow a symlinked cache root for admission. Keep the existing
+            // best-effort enumeration used by the manual trim.
             entries = try FileManager.default.contentsOfDirectory(
-                at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
+                at: requiringComplete ? folder : url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]
             )
         } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
-            return [:]
+            return FileSizes(sizes: [:], caseSensitive: sensitive)
         } catch {
             return nil
         }
-        let folder = url.resolvingSymlinksInPath()
         var files: [String: Int] = [:]
         for entry in entries {
             let values: URLResourceValues?
@@ -495,20 +517,19 @@ struct Cache {
                 if requiringComplete { return nil }
                 continue
             }
-            files[folder.appendingPathComponent(entry.lastPathComponent).path] = bytes
+            let path = folder.appendingPathComponent(entry.lastPathComponent).path
+            files[sensitive ? path : path.lowercased()] = bytes
         }
-        return files
+        return FileSizes(sizes: files, caseSensitive: sensitive)
     }
 
     private static func shallowAllocatedSize(of url: URL) -> Int {
-        shallowFileSizes(of: url, requiringComplete: false)?.values.reduce(0, +) ?? 0
+        shallowFileSizes(of: url, requiringComplete: false)?.bytes ?? 0
     }
 
     /// Use one directory snapshot for both the queue budget and its estimate.
-    static func budgetUsage() -> (bytes: Int, averageVideoBytes: Int?)? {
-        guard let files = shallowFileSizes(of: URL(fileURLWithPath: path)) else { return nil }
-        let movies = files.filter { URL(fileURLWithPath: $0.key).pathExtension == "mov" }
-        return (files.values.reduce(0, +), movies.isEmpty ? nil : movies.values.reduce(0, +) / movies.count)
+    static func budgetUsage() -> FileSizes? {
+        shallowFileSizes(of: URL(fileURLWithPath: path))
     }
 
     /**
@@ -807,7 +828,7 @@ struct Cache {
         return TrimPlan(videos: videos, bytes: picked.bytes, targetGB: targetGB)
     }
 
-    private static func trimCandidates(in files: [String: Int]? = nil, protecting protected: Set<String> = [],
+    private static func trimCandidates(in files: FileSizes? = nil, protecting protected: Set<String> = [],
                                        destinationPath: String? = nil) -> ([CacheTrimPlanner.Candidate], [String: AerialVideo]) {
         let hidden = Set(PrefsVideos.hidden)
         let inRotation = Set(VideoList.instance.currentRotation().map(\.id))
@@ -816,10 +837,20 @@ struct Cache {
         var candidates: [CacheTrimPlanner.Candidate] = []
         let evictables = evictionCandidates(olderThan: nil)
         var excludedPaths = Set<String>()
-        if let destinationPath { excludedPaths.insert(destinationPath) }
-        if !protected.isEmpty {
-            for video in VideoList.instance.videos + evictables where protected.contains(video.id) {
-                if let path = VideoCache.cachePath(forVideo: video) { excludedPaths.insert(cacheFileKey(path)) }
+        if let files {
+            if let destinationPath { excludedPaths.insert(files.cacheFileKey(destinationPath)) }
+            let keeping = protected.union(PrefsVideos.favorites).union(UserPlaylistIndex.allVideoIds())
+            var catalog = VideoList.instance.videos + evictables
+            let missing = keeping.subtracting(catalog.map(\.id))
+            // Disabled sources and ids merged across manifests may be absent
+            // from both lists. Their files can still have an evictable alias.
+            if !missing.isEmpty {
+                for source in SourceList.list where source.isCached() {
+                    catalog += source.getVideos(dedupingAgainst: []).filter { missing.contains($0.id) }
+                }
+            }
+            for video in catalog where keeping.contains(video.id) {
+                if let path = VideoCache.cachePath(forVideo: video) { excludedPaths.insert(files.cacheFileKey(path)) }
             }
         }
         for (order, video) in evictables.enumerated() {
@@ -828,8 +859,8 @@ struct Cache {
             if let files {
                 // Legacy files may live beside the cache. Only reclaim files
                 // counted in this budget, and count each file and id once.
-                let key = cacheFileKey(cachePath)
-                guard let size = files[key], byId[video.id] == nil,
+                let key = files.cacheFileKey(cachePath)
+                guard let size = files.sizes[key], byId[video.id] == nil,
                       excludedPaths.insert(key).inserted else { continue }
                 bytes = size
             } else {
@@ -877,17 +908,25 @@ struct Cache {
 
     // MARK: - Download admission
 
+    private static let evictionLock = NSLock()
+
     static func makeRoom(forIncomingBytes incomingBytes: Int, incomingVideoId: String, protecting protected: Set<String>,
                          destination: URL? = nil) -> Bool {
         guard PrefsCache.enableManagement, !PrefsCache.unlimitedCache else { return true }
-        let folder = URL(fileURLWithPath: path)
-        guard let files = shallowFileSizes(of: folder) else {
+        evictionLock.lock(); defer { evictionLock.unlock() }
+        let folder = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        let sensitive = usesCaseSensitiveNames(folder)
+        let destinationPath = destination?.path ?? VideoList.instance.videos.first { $0.id == incomingVideoId }
+            .flatMap { VideoCache.cachePath(forVideo: $0) }
+        if let destinationPath {
+            let parent = URL(fileURLWithPath: destinationPath).deletingLastPathComponent().resolvingSymlinksInPath().path
+            guard sensitive ? parent == folder.path : parent.lowercased() == folder.path.lowercased() else { return true }
+        }
+        guard let files = shallowFileSizes(of: folder, caseSensitive: sensitive) else {
             errorLog("Cache admission: could not measure cache for \(incomingVideoId) — discarded")
             return false
         }
-        let destinationPath = (destination?.path ?? VideoList.instance.videos.first { $0.id == incomingVideoId }
-            .flatMap { VideoCache.cachePath(forVideo: $0) }).map(cacheFileKey)
-        let sizeBytes = files.values.reduce(0, +)
+        let sizeBytes = files.bytes
         let currentBytes = sizeBytes - (destinationPath.flatMap { files[$0] } ?? 0)
         let limitBytes = Int(PrefsCache.cacheLimit * 1_000_000_000)
         func usage(_ bytes: Int) -> String {
@@ -898,10 +937,7 @@ struct Cache {
             return false
         }
         guard incomingBytes <= limitBytes else { return discard(sizeBytes) }
-        if currentBytes <= limitBytes - incomingBytes {
-            debugLog("Cache admission: admitted \(incomingVideoId) (\(usage(sizeBytes)))")
-            return true
-        }
+        if currentBytes <= limitBytes - incomingBytes { return true }
 
         let keeping = protected.union([incomingVideoId])
         let (candidates, byId) = trimCandidates(in: files, protecting: keeping, destinationPath: destinationPath)
@@ -912,11 +948,11 @@ struct Cache {
 
         // An unlink may have failed, or the file being replaced may have
         // disappeared during eviction. Only credit what is on disk now.
-        guard let remaining = shallowFileSizes(of: folder) else {
+        guard let remaining = shallowFileSizes(of: folder, caseSensitive: sensitive) else {
             errorLog("Cache admission: could not measure cache after eviction for \(incomingVideoId) — discarded")
             return false
         }
-        let sizeNow = remaining.values.reduce(0, +)
+        let sizeNow = remaining.bytes
         let replacing = destinationPath.flatMap { remaining[$0] } ?? 0
         guard sizeNow - replacing <= limitBytes - incomingBytes else { return discard(sizeNow) }
         debugLog("Cache admission: evicted \(removed.removed) video(s) / \(String(format: "%.1f", Double(removed.bytes) / 1e9)) GB to admit \(incomingVideoId) (\(usage(sizeNow)))")
@@ -925,12 +961,14 @@ struct Cache {
 
     // MARK: - Scheduled over-limit cleanup
 
-    static func enforceSizeLimit(protecting protected: Set<String>) {
+    @discardableResult
+    static func enforceSizeLimit(protecting protected: Set<String>) -> Int {
+        evictionLock.lock(); defer { evictionLock.unlock() }
         guard PrefsCache.enableManagement, !PrefsCache.unlimitedCache, isAvailable,
-              let files = shallowFileSizes(of: URL(fileURLWithPath: path)) else { return }
-        let currentBytes = files.values.reduce(0, +)
+              let files = shallowFileSizes(of: URL(fileURLWithPath: path)) else { return 0 }
+        let currentBytes = files.bytes
         let limitBytes = Int(PrefsCache.cacheLimit * 1_000_000_000)
-        guard currentBytes > limitBytes else { return }
+        guard currentBytes > limitBytes else { return 0 }
 
         // Even a partial trim helps when protected files alone exceed the limit.
         let (candidates, byId) = trimCandidates(in: files, protecting: protected)
@@ -938,6 +976,7 @@ struct Cache {
                                          candidates: candidates, protecting: protected)
         let removed = removeVideos(plan.ids.compactMap { byId[$0] }, reason: "Cache limit")
         debugLog("Cache limit: over by \(String(format: "%.1f", Double(currentBytes - limitBytes) / 1e9)) GB, evicted \(removed.removed) video(s) / \(String(format: "%.1f", Double(removed.bytes) / 1e9)) GB, size now \(String(format: "%.1f", size())) GB (limit \(String(format: "%.1f", PrefsCache.cacheLimit)) GB)")
+        return removed.removed
     }
 
 }
@@ -1015,6 +1054,13 @@ enum CacheAdmissionPlanner {
     static func canQueue(currentBytes: Int, pendingBytes: Int, estimateBytes: Int, limitBytes: Int) -> Bool {
         guard currentBytes <= limitBytes, pendingBytes <= limitBytes - currentBytes else { return false }
         return estimateBytes <= limitBytes - currentBytes - pendingBytes
+    }
+
+    static func canQueueAfterEvicting(currentBytes: Int, victimBytes: Int, pendingBytes: Int,
+                                      estimateBytes: Int, limitBytes: Int) -> Bool {
+        guard victimBytes > 0, victimBytes <= currentBytes else { return false }
+        return canQueue(currentBytes: currentBytes - victimBytes, pendingBytes: pendingBytes,
+                        estimateBytes: estimateBytes, limitBytes: limitBytes)
     }
 }
 
