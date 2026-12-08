@@ -65,6 +65,18 @@ struct SaverAcquireRuleTests {
     }
 }
 
+@Suite("Saver handling rule")
+struct SaverHandlingRuleTests {
+
+    @Test("raising the fallback requires handling, clearing it always applies")
+    func appliesFallback() {
+        #expect(SaverHandlingRule.appliesFallback(active: true, handled: true))
+        #expect(!SaverHandlingRule.appliesFallback(active: true, handled: false))
+        #expect(SaverHandlingRule.appliesFallback(active: false, handled: true))
+        #expect(SaverHandlingRule.appliesFallback(active: false, handled: false))
+    }
+}
+
 @Suite("Desktop wallpaper activation in the control file")
 struct DesktopWallpaperActiveTests {
 

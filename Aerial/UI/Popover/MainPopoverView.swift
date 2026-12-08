@@ -180,13 +180,15 @@ struct MainPopoverView: View {
     }
 
     /// Recompute the nag bars: nag for a role only if the user chose it at first
-    /// launch and it isn't currently the active wallpaper/screensaver. All three
-    /// modes set the screensaver; only paused/animated set the wallpaper.
+    /// launch and it isn't currently the active wallpaper/screensaver, skipping
+    /// the screensaver nag when handling is off. All three modes set the
+    /// screensaver; only paused/animated set the wallpaper.
     private func refreshSetupChecks() {
         let chosen = Preferences.wallpaperModeChosen
         let wantsWallpaper = Preferences.wallpaperMode == .paused || Preferences.wallpaperMode == .animated
         wallpaperNeedsSetup = chosen && wantsWallpaper && !WallpaperControl.isAerialDesktopOnLiveSpace()
-        screensaverNeedsSetup = chosen && (WallpaperControl.isAerialSystemScreensaver() != true)
+        screensaverNeedsSetup = chosen && WallpaperControl.shared.currentScreensaverHandled
+            && (WallpaperControl.isAerialSystemScreensaver() != true)
     }
 }
 

@@ -473,6 +473,18 @@ struct CodableRoundTripTests {
         #expect(old.audioVolume == 0.5)
     }
 
+    @Test("WallpaperControlState screensaverHandled round-trips false and defaults to true when missing")
+    func wallpaperControlStateScreensaverHandled() throws {
+        var original = WallpaperControlState()
+        original.screensaverHandled = false
+        let decoded = try roundTrip(original)
+        #expect(decoded.screensaverHandled == false)
+
+        let legacy = Data(#"{"version": 12}"#.utf8)
+        let old = try JSONDecoder().decode(WallpaperControlState.self, from: legacy)
+        #expect(old.screensaverHandled == true)
+    }
+
     @Test("WallpaperControlState screenLayoutGeneration round-trips and defaults when missing")
     func wallpaperControlStateScreenLayoutGeneration() throws {
         var original = WallpaperControlState()

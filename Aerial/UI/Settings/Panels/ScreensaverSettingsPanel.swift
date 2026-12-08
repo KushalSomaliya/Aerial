@@ -6,6 +6,7 @@
 //  sleep) always applies. Playback options are shown only when the
 //  wallpaper mode is Off: with Aerial also the desktop wallpaper, the saver
 //  shares the desktop's renderer and they have nothing to act on.
+//  Handling lets the user leave the screensaver to macOS.
 //
 
 import SwiftUI
@@ -14,6 +15,8 @@ struct ScreensaverSettingsPanel: View {
     /// Picker choices for the system idle delay, in seconds; 0 = never.
     private static let idleChoices = [60, 120, 300, 600, 1200, 1800, 3600, 0]
 
+    @State private var screensaverHandled = true
+    @State private var isScreensaverSet = false
     /// Mirrors `com.apple.screensaver` `idleTime` (current host), in seconds.
     @State private var idleSeconds: Int = 0
     /// Display sleep for the current power source, in minutes; nil = unknown.
@@ -33,6 +36,7 @@ struct ScreensaverSettingsPanel: View {
                     .font(.system(size: 24, weight: .bold))
                     .padding(.bottom, 8)
 
+                handlingSection
                 activationSection
 
                 if wallpaperMode == .off {
@@ -47,11 +51,47 @@ struct ScreensaverSettingsPanel: View {
         .background(Color(NSColor.controlBackgroundColor))
         .onAppear { loadSettings() }
         .task { await loadDisplaySleep() }
-        // Both values can be changed in System Settings › Lock Screen; pick
-        // the change up when the user comes back.
+        // The idle and sleep delays can be changed in System Settings › Lock
+        // Screen; pick those and the latest screensaver choice up on return.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            screensaverHandled = WallpaperControl.shared.currentScreensaverHandled
+            isScreensaverSet = WallpaperControl.isAerialSystemScreensaver() == true
             idleSeconds = WallpaperControl.screensaverIdleSeconds
             Task { await loadDisplaySleep() }
+        }
+    }
+
+    // MARK: - Handling
+
+    private var handlingSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 16) {
+                Toggle("Aerial handles the screensaver", isOn: $screensaverHandled)
+                    .font(.system(size: 14))
+                    .onChange(of: screensaverHandled) { newValue in
+                        // Only a user flip — refreshes set it to the stored value.
+                        guard newValue != WallpaperControl.shared.currentScreensaverHandled else { return }
+                        WallpaperControl.shared.setScreensaverHandled(newValue)
+                    }
+
+                Text("Turn this off if you use another screensaver. Aerial then stays a wallpaper: it does not switch to screensaver playback when a screensaver starts or on the lock screen, and it stops asking to be set as the screensaver.")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !screensaverHandled && isScreensaverSet {
+                    Text("Aerial is still the screensaver chosen in macOS. Choose another one in System Settings for this to take effect.")
+                        .font(.system(size: 12))
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        } label: {
+            Label("Handling", systemImage: "switch.2")
+                .font(Font.title3.bold())
+                .padding(4)
         }
     }
 
@@ -166,6 +206,8 @@ struct ScreensaverSettingsPanel: View {
     // MARK: - Private Methods
 
     private func loadSettings() {
+        screensaverHandled = WallpaperControl.shared.currentScreensaverHandled
+        isScreensaverSet = WallpaperControl.isAerialSystemScreensaver() == true
         idleSeconds = WallpaperControl.screensaverIdleSeconds
         wallpaperMode = Preferences.wallpaperMode
         advanceAtLaunch = PrefsVideos.saverAdvanceAtLaunch
