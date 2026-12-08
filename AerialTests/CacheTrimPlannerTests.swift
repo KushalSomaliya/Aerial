@@ -143,6 +143,24 @@ struct CacheAdmissionPlannerTests {
         #expect(!CacheAdmissionPlanner.canQueue(currentBytes: 70, pendingBytes: 11, estimateBytes: 20, limitBytes: 100))
     }
 
+    @Test("one eviction can make a required download fit exactly")
+    func oneEvictionIsEnough() {
+        #expect(CacheAdmissionPlanner.canQueueAfterEvicting(currentBytes: 90, victimBytes: 20, pendingBytes: 10,
+                                                            estimateBytes: 20, limitBytes: 100))
+    }
+
+    @Test("keep the victim if one eviction falls short")
+    func oneEvictionFallsShort() {
+        #expect(!CacheAdmissionPlanner.canQueueAfterEvicting(currentBytes: 90, victimBytes: 19, pendingBytes: 10,
+                                                             estimateBytes: 20, limitBytes: 100))
+    }
+
+    @Test("keep the victim when reservations alone exceed the limit")
+    func reservationsExcludeEviction() {
+        #expect(!CacheAdmissionPlanner.canQueueAfterEvicting(currentBytes: 90, victimBytes: 90, pendingBytes: 101,
+                                                             estimateBytes: 1, limitBytes: 100))
+    }
+
     @Test("two evaluations before any landing respect a 5 GB limit even with low estimates")
     func backToBackEvaluations() {
         let mb = 1_000_000
