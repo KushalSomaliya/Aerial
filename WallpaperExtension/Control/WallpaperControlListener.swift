@@ -53,6 +53,9 @@ final class WallpaperControlListener: @unchecked Sendable {
 
         registerDarwinObserver()
         debugLog("[WallpaperControl] init — baseline version=\(initial.version), speed=\(initial.speed)")
+        if !initial.screensaverHandled {
+            debugLog("[WallpaperControl] init — Aerial is not handling the screensaver")
+        }
     }
 
     // MARK: - Public: queried by the handler on each fresh SharedRenderer
@@ -81,6 +84,13 @@ final class WallpaperControlListener: @unchecked Sendable {
     var currentDesktopWallpaperActive: Bool {
         lock.lock(); defer { lock.unlock() }
         return lastApplied.desktopWallpaperActive
+    }
+
+    /// Whether Companion wants Aerial to handle screensaver fallback
+    /// signals and lock-screen playback.
+    var currentScreensaverHandled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return lastApplied.screensaverHandled
     }
 
     /// The user/coverage pause inputs a renderer should honour right now
@@ -297,6 +307,21 @@ final class WallpaperControlListener: @unchecked Sendable {
         if fresh.version == previous.version {
             // Re-delivered notification for a state we already applied.
             return
+        }
+
+        if fresh.screensaverHandled != previous.screensaverHandled {
+            debugLog("[WallpaperControl] screensaver handled \(previous.screensaverHandled) → \(fresh.screensaverHandled)")
+            if !fresh.screensaverHandled {
+                // An acquire/update may already have read the old setting.
+                // Let it finish raising the flag before clearing it on main.
+                handlerQueue.async {
+                    DispatchQueue.main.async {
+                        // A later opt-in may already have accepted a new start.
+                        guard !self.currentScreensaverHandled else { return }
+                        setNotificationScreensaver(false, reason: "screensaver handling off")
+                    }
+                }
+            }
         }
 
         if fresh.version < previous.version {

@@ -194,6 +194,13 @@ struct WallpaperControlState: Codable, Equatable {
     /// the historical behaviour until the new one writes the field.
     var desktopWallpaperActive: Bool = true
 
+    /// False when the user turns off "Aerial handles the screensaver" to
+    /// use another screensaver. Aerial is only the wallpaper: the extension
+    /// ignores saver fallback signals and leaves the lock screen as the
+    /// desktop was. Defaults to true so a control file from an older
+    /// Companion keeps the historical behaviour.
+    var screensaverHandled: Bool = true
+
     /// "Menu bar background" style, as a raw string (see
     /// `MenuBarBackgroundStyle`); unknown values read as `.off`.
     /// Wallpaper only, applied live without a reconfigure.
@@ -338,6 +345,7 @@ extension WallpaperControlState {
         audioEnabled = try c.decodeIfPresent(Bool.self, forKey: .audioEnabled) ?? false
         audioVolume = try c.decodeIfPresent(Double.self, forKey: .audioVolume) ?? 0.5
         desktopWallpaperActive = try c.decodeIfPresent(Bool.self, forKey: .desktopWallpaperActive) ?? true
+        screensaverHandled = try c.decodeIfPresent(Bool.self, forKey: .screensaverHandled) ?? true
         menuBarBackground = try c.decodeIfPresent(String.self, forKey: .menuBarBackground)
             ?? MenuBarBackgroundStyle.off.rawValue
         menuBarGeometry = try c.decodeIfPresent([String: MenuBarGeometry].self, forKey: .menuBarGeometry) ?? [:]
@@ -401,6 +409,18 @@ enum SaverAcquireRule {
     /// already excludes previews and non-idle acquires.
     static func advancesAtLaunch(_ verdict: Verdict, desktopWallpaperActive: Bool, optionEnabled: Bool) -> Bool {
         optionEnabled && verdict.saverRunning && !desktopWallpaperActive
+    }
+}
+
+/// What the extension does with the system's screensaver signals when the user
+/// turned off "Aerial handles the screensaver" (`WallpaperControlState.screensaverHandled`).
+/// Pure so it can be unit-tested.
+enum SaverHandlingRule {
+    /// Whether a fallback request may change the process-wide screensaver
+    /// flag. Clearing always passes, so a flag can never stick; raising it
+    /// needs Aerial to be handling the screensaver.
+    static func appliesFallback(active: Bool, handled: Bool) -> Bool {
+        !active || handled
     }
 }
 

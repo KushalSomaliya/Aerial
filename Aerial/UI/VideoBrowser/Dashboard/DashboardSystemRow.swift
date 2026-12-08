@@ -22,6 +22,7 @@ struct DashboardSystemRow: View {
     /// the wallpaper store — distinct from `statusMonitor.isRunning`, the live process).
     @State private var isWallpaperSet = false
     @State private var isScreensaverSet = false
+    @State private var screensaverHandled = WallpaperControl.shared.currentScreensaverHandled
     @State private var isSettingWallpaper = false
     @State private var isSettingScreensaver = false
 
@@ -64,9 +65,19 @@ struct DashboardSystemRow: View {
     private func refreshSetState() {
         isWallpaperSet = WallpaperControl.isAerialDesktopOnLiveSpace()
         isScreensaverSet = (WallpaperControl.isAerialSystemScreensaver() == true)
+        screensaverHandled = WallpaperControl.shared.currentScreensaverHandled
     }
 
     // MARK: - Screensaver card
+
+    private var screensaverDescription: String {
+        if !screensaverHandled {
+            return String(localized: "Aerial leaves the screensaver to macOS.")
+        }
+        return isScreensaverSet
+            ? String(localized: "Aerial runs as your screensaver via the wallpaper extension.")
+            : String(localized: "Aerial isn't set as your screensaver yet.")
+    }
 
     private var screensaverCard: some View {
         RecapCard(title: "Screensaver", showsMenu: false, menu: { EmptyView() }) {
@@ -75,14 +86,19 @@ struct DashboardSystemRow: View {
                     .font(.system(size: 26))
                     .foregroundColor(.secondary)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(isScreensaverSet
-                         ? String(localized: "Aerial runs as your screensaver via the wallpaper extension.")
-                         : String(localized: "Aerial isn't set as your screensaver yet."))
+                    Text(screensaverDescription)
                         .font(.system(size: 12))
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
-                        if isScreensaverSet {
+                        if !screensaverHandled {
+                            Button("Let Aerial handle it") {
+                                WallpaperControl.shared.setScreensaverHandled(true)
+                                refreshSetState()
+                            }
+                            .buttonStyle(.bordered)
+                            .help("Let Aerial act as the screensaver again")
+                        } else if isScreensaverSet {
                             Button("Start now") {
                                 PlaybackManager.shared.startScreensaver()
                             }
@@ -100,6 +116,13 @@ struct DashboardSystemRow: View {
                             .buttonStyle(.bordered)
                             .disabled(isSettingScreensaver)
                             .help("Set Aerial 4 as your screensaver")
+                            Button("Leave it to macOS") {
+                                WallpaperControl.shared.setScreensaverHandled(false)
+                                refreshSetState()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isSettingScreensaver)
+                            .help("Use another screensaver. Aerial stays a wallpaper.")
                         }
                     }
                 }

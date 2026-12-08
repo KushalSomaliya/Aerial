@@ -193,6 +193,11 @@ final class WallpaperControl: @unchecked Sendable {
         controlQueue.sync { state.desktopWallpaperActive }
     }
 
+    /// Whether the user wants Aerial to handle the screensaver.
+    var currentScreensaverHandled: Bool {
+        controlQueue.sync { state.screensaverHandled }
+    }
+
     /// Current video-change transition style. Settings UI reads this
     /// to seed its picker on appear.
     var currentTransitionStyle: WallpaperTransitionStyle {
@@ -373,6 +378,15 @@ final class WallpaperControl: @unchecked Sendable {
         mutate("setAudioVolume(\(volume))") { state in
             guard volume != state.audioVolume else { return false }
             state.audioVolume = volume
+            return true
+        }
+    }
+
+    /// Set whether Aerial handles the screensaver and lock-screen playback.
+    func setScreensaverHandled(_ handled: Bool) {
+        mutate("setScreensaverHandled(\(handled))") { state in
+            guard handled != state.screensaverHandled else { return false }
+            state.screensaverHandled = handled
             return true
         }
     }
@@ -910,6 +924,10 @@ final class WallpaperControl: @unchecked Sendable {
                     bundleID: aerial4BundleID, configuration: token, slots: slots)
             }
             debugLog("🖼 Aerial4 set as \(label): \(outcome)")
+            if slots.contains(.screensaver) {
+                // Choosing Aerial as the screensaver opts back into handling it.
+                shared.setScreensaverHandled(true)
+            }
             shared.refreshDesktopWallpaperActivation(reason: "setAerial(\(label))")
             // That restart is the one an update needs in screen saver only.
             WallpaperExtensionHealth.noteSelectionRestartedAgent()

@@ -758,8 +758,14 @@ func registerLoginShieldObserver() {
 /// mid-saver can pick it up via `attachWallpaper`) and applies it to every active
 /// renderer. Each renderer ORs this with its acquire-driven count, so this only
 /// ADDS screensaver mode — it never overrides the working acquire path. No-op when
-/// already in the requested state.
+/// already in the requested state. Only raise the flag when Aerial handles the
+/// screensaver.
 func setNotificationScreensaver(_ active: Bool, reason: String) {
+    // Another screensaver is the system's; its start is not ours to present.
+    guard SaverHandlingRule.appliesFallback(active: active, handled: WallpaperControlListener.shared.currentScreensaverHandled) else {
+        debugLog("🖥️ saver-fallback: \(reason) ignored — Aerial is not handling the screensaver")
+        return
+    }
     // Compare-and-set: the distributed observer (main) and acquire/update
     // (handler queue) can both report the same transition; only the one
     // that flips the flag runs the side effects below.
@@ -3472,10 +3478,15 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             // Lock-screen pause inhibition: the login UI shows the
             // wallpaper, so the renderer must keep playing — track the
             // locked state per wallpaper; deferred pause reasons re-land
-            // at unlock via the renderer's reassert.
+            // at unlock via the renderer's reassert. With screensaver
+            // handling off, leave playback as it was on the desktop.
             if isLockTransition {
                 if ctx.presentationMode == "locked" {
-                    shared?.renderer.enterLockedMode()
+                    if WallpaperControlListener.shared.currentScreensaverHandled {
+                        shared?.renderer.enterLockedMode()
+                    } else {
+                        debugLog("  lock screen: Aerial is not handling the screensaver — wallpaper left as on the desktop")
+                    }
                 } else {
                     shared?.renderer.exitLockedMode()
                 }
