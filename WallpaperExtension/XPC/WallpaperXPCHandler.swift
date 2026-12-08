@@ -3478,15 +3478,10 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             // Lock-screen pause inhibition: the login UI shows the
             // wallpaper, so the renderer must keep playing — track the
             // locked state per wallpaper; deferred pause reasons re-land
-            // at unlock via the renderer's reassert. With screensaver
-            // handling off, leave playback as it was on the desktop.
+            // at unlock via the renderer's reassert.
             if isLockTransition {
                 if ctx.presentationMode == "locked" {
-                    if WallpaperControlListener.shared.currentScreensaverHandled {
-                        shared?.renderer.enterLockedMode()
-                    } else {
-                        debugLog("  lock screen: Aerial is not handling the screensaver — wallpaper left as on the desktop")
-                    }
+                    shared?.renderer.enterLockedMode()
                 } else {
                     shared?.renderer.exitLockedMode()
                 }

@@ -46,6 +46,14 @@ final class LiveStreamRenderer: @unchecked Sendable {
     private var screensaverSubscriberCount = 0
     private var screensaverActiveFromNotification = false
     private var lockedScreenCount = 0
+
+    /// Whether the lock screen defers standing pauses. Read on `queue`.
+    private var lockScreenPresenting: Bool {
+        guard lockedScreenCount > 0 else { return false }
+        return SaverHandlingRule.lockScreenPresents(lockedCount: lockedScreenCount,
+                                                    handled: WallpaperControlListener.shared.currentScreensaverHandled)
+    }
+
     private var deepPauseTimer: (any DispatchSourceTimer)?
     /// Player torn down by a deep pause — resume must rebuild.
     private var deepPaused = false
@@ -439,7 +447,7 @@ final class LiveStreamRenderer: @unchecked Sendable {
     // MARK: - Pause-reason model (mirrors VideoRenderer semantics)
 
     private var pauseInhibited: Bool {
-        screensaverSubscriberCount > 0 || screensaverActiveFromNotification || lockedScreenCount > 0
+        screensaverSubscriberCount > 0 || screensaverActiveFromNotification || lockScreenPresenting
     }
 
     private var effectivePaused: Bool {

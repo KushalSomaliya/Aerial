@@ -422,6 +422,15 @@ enum SaverHandlingRule {
     static func appliesFallback(active: Bool, handled: Bool) -> Bool {
         !active || handled
     }
+
+    /// Whether a renderer with `lockedCount` locked windows presents the
+    /// lock screen like the screensaver (full speed, pauses deferred).
+    /// With handling off a locked window keeps the desktop's rate and
+    /// standing pauses. The count itself stays exact either way: audio
+    /// is muted on the lock screen whatever this says.
+    static func lockScreenPresents(lockedCount: Int, handled: Bool) -> Bool {
+        lockedCount > 0 && handled
+    }
 }
 
 /// Extension-local reading of the persisted `systemAsleep` flag. A host

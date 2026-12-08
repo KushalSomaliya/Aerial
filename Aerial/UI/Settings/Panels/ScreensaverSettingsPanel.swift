@@ -51,6 +51,9 @@ struct ScreensaverSettingsPanel: View {
         .background(Color(NSColor.controlBackgroundColor))
         .onAppear { loadSettings() }
         .task { await loadDisplaySleep() }
+        .onReceive(NotificationCenter.default.publisher(for: .screensaverHandledDidChange)) { notification in
+            screensaverHandled = (notification.object as? Bool) ?? WallpaperControl.shared.currentScreensaverHandled
+        }
         // The idle and sleep delays can be changed in System Settings › Lock
         // Screen; pick those and the latest screensaver choice up on return.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
