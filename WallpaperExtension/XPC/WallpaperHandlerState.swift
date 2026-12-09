@@ -325,6 +325,9 @@ final class ActiveWallpaper: @unchecked Sendable {
         /// transitions and decide whether to ramp the policy change.
         var lastPresentationMode: String
 
+        /// The session unlocked while this window was marked locked, so its locked mode no longer counts until the agent updates it again.
+        var lockObservationStale = false
+
         /// Last activityState the agent told us (seeded from the acquire
         /// request). Used to detect the transition TO `suspended` (display
         /// sleep — typically the last signal this process sees before full

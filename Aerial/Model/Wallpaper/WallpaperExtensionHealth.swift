@@ -826,7 +826,18 @@ final class AgentRestartLedger: @unchecked Sendable {
     }
 
     func endStoreWrite() {
-        lock.withLock { storeWrites = max(0, storeWrites - 1); lastRestartAt = clock() }
+        let closedLastWrite = lock.withLock {
+            let wasLastWrite = storeWrites == 1
+            storeWrites = max(0, storeWrites - 1)
+            lastRestartAt = clock()
+            return wasLastWrite
+        }
+        // Only the app's own ledger re-reads the screensaver choice; test ledgers and the test host must not touch the real store.
+        if closedLastWrite, self === AgentRestartLedger.shared, !WallpaperExtensionHealth.isTestHost {
+            DispatchQueue.global(qos: .utility).async {
+                WallpaperControl.syncScreensaverHandledWithSystemChoice(reason: "store write closed")
+            }
+        }
     }
 
     var isStoreWriteOpen: Bool {

@@ -844,7 +844,7 @@ private nonisolated(unsafe) var screensaverObservers: [NSObjectProtocol] = []
 /// acquire (presentationMode=idle, placement=nil), which is unreliable on macOS
 /// 26/27. As a fallback, observe the classic screensaver distributed
 /// notifications and toggle screensaver mode. We also LOG a wider set
-/// (will*, screenIsLocked/Unlocked) purely to learn which actually fire on this
+/// (will*, screenIsLocked/Unlocked) to learn which actually fire on this
 /// OS. Clearing also happens via update()→default and the acquire-driven exit, so
 /// the system/acquire path keeps priority (e.g. on wake-from-sleep).
 func registerScreensaverObserver() {
@@ -859,11 +859,16 @@ func registerScreensaverObserver() {
     tokens.append(observe("com.apple.screensaver.didstop") {
         setNotificationScreensaver(false, reason: "didstop (distributed)")
     })
-    // Diagnostics only — log to discover which signals fire on this macOS.
+    // Log all four signals. Unlock also retires outstanding lock observations.
     for name in ["com.apple.screensaver.willstart", "com.apple.screensaver.willstop",
                  "com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
         let n = name
-        tokens.append(observe(n) { debugLog("🖥️ saver-fallback: observed \(n)") })
+        tokens.append(observe(n) {
+            debugLog("🖥️ saver-fallback: observed \(n)")
+            if n == "com.apple.screenIsUnlocked" {
+                handlerQueue.async { markStaleLockedWindows() }
+            }
+        })
     }
     screensaverObservers = tokens
     debugLog("🖥️ screensaver-fallback observer registered")
@@ -989,11 +994,28 @@ func reconcileLockedCounts(excluding excludedWid: String? = nil) {
     for (wid, wallpaper) in sharedHandlerState.allWallpapers() where wid != excludedWid {
         let state = wallpaper.mirror
         guard !state.saverExcluded, let key = state.attachedRendererKey,
-              state.lastPresentationMode == "locked" else { continue }
+              state.lastPresentationMode == "locked", !state.lockObservationStale else { continue }
         counts[key, default: 0] += 1
     }
     for shared in sharedHandlerState.allRenderers() {
         shared.renderer.setLockedWindowCount(counts[shared.rendererKey] ?? 0)
+    }
+}
+
+/// The session is unlocked, so no window is on the lock screen. A window the agent abandoned while
+/// locked never gets its unlock update and would hold its renderer's locked count for good.
+func markStaleLockedWindows() {
+    assertHandlerQueue("markStaleLockedWindows")
+    var marked = 0
+    for (_, wallpaper) in sharedHandlerState.allWallpapers() {
+        let state = wallpaper.mirror
+        guard state.lastPresentationMode == "locked", !state.lockObservationStale else { continue }
+        wallpaper.mutate { $0.lockObservationStale = true }
+        marked += 1
+    }
+    if marked > 0 {
+        debugLog("🔓 session unlocked: \(marked) window(s) still marked locked — no longer counted")
+        reconcileLockedCounts()
     }
 }
 
@@ -3472,6 +3494,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             let before = wallpaper.mutate { state -> ActiveWallpaper.WindowState in
                 defer {
                     state.lastPresentationMode = ctx.presentationMode
+                    state.lockObservationStale = false
                     state.lastActivityState = ctx.activityState
                 }
                 return state
@@ -3503,6 +3526,8 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             if isLockTransition {
                 reconcileLockedCounts()
                 statusWriteQueue.async { writeWallpaperStatus(reason: "lock-transition") }
+            } else if before.lockObservationStale, ctx.presentationMode == "locked" {
+                reconcileLockedCounts()
             }
 
             // A saver wid flipping idle → default means the screensaver
