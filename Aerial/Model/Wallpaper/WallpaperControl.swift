@@ -920,11 +920,18 @@ final class WallpaperControl: @unchecked Sendable {
         }
     }
 
-    /// Outside a store write, a readable store enables handling only when it names Aerial as the screensaver.
+    private static let screensaverSyncQueue = DispatchQueue(label: "com.glouel.aerial.screensaver-sync", qos: .utility)
+
+    /// Asynchronously reads and applies screensaver choices in queue order.
+    /// During a store write or on a read failure, handling keeps its current value.
     static func syncScreensaverHandledWithSystemChoice(reason: String) {
-        guard !AgentRestartLedger.shared.isStoreWriteOpen else { return }
-        guard (try? makePaperSaver().readStore()) != nil else { return }
-        shared.setScreensaverHandled(isAerialSystemScreensaver() == true, reason: reason)
+        screensaverSyncQueue.async {
+            guard !AgentRestartLedger.shared.isStoreWriteOpen else { return }
+            guard let store = try? makePaperSaver().readStore() else { return }
+            let provider = store.provider(of: .screensaver, in: .everywhere)
+            let isAerial = provider?.isThirdPartyExtension == true && provider?.rawValue == aerial4BundleID
+            shared.setScreensaverHandled(isAerial, reason: reason)
+        }
     }
 
     /// Set Aerial4 as the desktop wallpaper AND the screensaver (the `.animated` and
@@ -957,11 +964,6 @@ final class WallpaperControl: @unchecked Sendable {
 
     @discardableResult
     static func setSystemScreensaver(module name: String) async -> Bool {
-        defer {
-            DispatchQueue.global(qos: .utility).async {
-                syncScreensaverHandledWithSystemChoice(reason: "after setSystemScreensaver")
-            }
-        }
         AgentRestartLedger.shared.beginStoreWrite()
         defer { AgentRestartLedger.shared.endStoreWrite() }
         do {
@@ -994,14 +996,6 @@ final class WallpaperControl: @unchecked Sendable {
         // PaperSaverKit restarts WallpaperAgent itself, waits for it and
         // verifies: the missing-extension check stands down meanwhile (a
         // kill in the middle makes the write roll back).
-        // Defers run in reverse order, so the sync runs after the write closes on success or failure.
-        defer {
-            if slots.contains(.screensaver) {
-                DispatchQueue.global(qos: .utility).async {
-                    syncScreensaverHandledWithSystemChoice(reason: "after setAerial(\(label))")
-                }
-            }
-        }
         AgentRestartLedger.shared.beginStoreWrite()
         defer { AgentRestartLedger.shared.endStoreWrite() }
         do {
