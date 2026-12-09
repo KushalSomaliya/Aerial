@@ -56,6 +56,9 @@ final class WallpaperControlListener: @unchecked Sendable {
         if !initial.screensaverHandled {
             debugLog("[WallpaperControl] init — Aerial is not handling the screensaver")
         }
+        if initial.lockScreenModeValue != .playing {
+            debugLog("[WallpaperControl] init — lock screen mode \(initial.lockScreenMode)")
+        }
     }
 
     // MARK: - Public: queried by the handler on each fresh SharedRenderer
@@ -91,6 +94,11 @@ final class WallpaperControlListener: @unchecked Sendable {
     var currentScreensaverHandled: Bool {
         lock.lock(); defer { lock.unlock() }
         return lastApplied.screensaverHandled
+    }
+
+    var currentLockScreenMode: LockScreenMode {
+        lock.lock(); defer { lock.unlock() }
+        return lastApplied.lockScreenModeValue
     }
 
     /// The user/coverage pause inputs a renderer should honour right now
@@ -322,6 +330,10 @@ final class WallpaperControlListener: @unchecked Sendable {
                     }
                 }
             }
+        }
+
+        if fresh.lockScreenMode != previous.lockScreenMode {
+            debugLog("[WallpaperControl] lock screen mode \(previous.lockScreenMode) → \(fresh.lockScreenMode)")
         }
 
         if fresh.version < previous.version {

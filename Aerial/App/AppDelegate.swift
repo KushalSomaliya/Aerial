@@ -269,6 +269,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // overlay-config observer is registered from launch (overlay
         // edits must reach the long-lived extension process).
         _ = WallpaperControl.shared
+        DispatchQueue.global(qos: .utility).async {
+            WallpaperControl.syncScreensaverHandledWithSystemChoice(reason: "launch")
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { _ in
+            DispatchQueue.global(qos: .utility).async {
+                WallpaperControl.syncScreensaverHandledWithSystemChoice(reason: "app became active")
+            }
+        }
 
         // Reverse status channel (is the extension running, what's
         // playing) + coverage auto-pause for the wallpaper extension.

@@ -75,13 +75,31 @@ struct SaverHandlingRuleTests {
         #expect(SaverHandlingRule.appliesFallback(active: false, handled: true))
         #expect(SaverHandlingRule.appliesFallback(active: false, handled: false))
     }
+}
 
-    @Test("lock screen presentation requires a locked window and screensaver handling")
-    func lockScreenPresents() {
-        #expect(!SaverHandlingRule.lockScreenPresents(lockedCount: 0, handled: false))
-        #expect(!SaverHandlingRule.lockScreenPresents(lockedCount: 0, handled: true))
-        #expect(!SaverHandlingRule.lockScreenPresents(lockedCount: 2, handled: false))
-        #expect(SaverHandlingRule.lockScreenPresents(lockedCount: 2, handled: true))
+@Suite("Lock screen rule")
+struct LockScreenRuleTests {
+
+    @Test("only playing presents like a saver, and only with a locked window", arguments: LockScreenMode.allCases)
+    func playsLikeSaver(mode: LockScreenMode) {
+        #expect(!LockScreenRule.playsLikeSaver(lockedCount: 0, mode: mode))
+        #expect(LockScreenRule.playsLikeSaver(lockedCount: 2, mode: mode) == (mode == .playing))
+    }
+
+    @Test("only still freezes a locked window, and a presenting saver wins", arguments: LockScreenMode.allCases)
+    func freezes(mode: LockScreenMode) {
+        #expect(!LockScreenRule.freezes(lockedCount: 0, mode: mode, saverPresenting: false))
+        #expect(!LockScreenRule.freezes(lockedCount: 0, mode: mode, saverPresenting: true))
+        #expect(LockScreenRule.freezes(lockedCount: 2, mode: mode, saverPresenting: false) == (mode == .still))
+        #expect(!LockScreenRule.freezes(lockedCount: 2, mode: mode, saverPresenting: true))
+    }
+
+    @Test("only screensaver mode starts a saver before sleep in an unlocked session without a saver", arguments: LockScreenMode.allCases)
+    func startsScreensaverBeforeSleep(mode: LockScreenMode) {
+        #expect(LockScreenRule.startsScreensaverBeforeSleep(mode: mode, sessionLocked: false, saverShowing: false) == (mode == .screensaver))
+        #expect(!LockScreenRule.startsScreensaverBeforeSleep(mode: mode, sessionLocked: false, saverShowing: true))
+        #expect(!LockScreenRule.startsScreensaverBeforeSleep(mode: mode, sessionLocked: true, saverShowing: false))
+        #expect(!LockScreenRule.startsScreensaverBeforeSleep(mode: mode, sessionLocked: true, saverShowing: true))
     }
 }
 

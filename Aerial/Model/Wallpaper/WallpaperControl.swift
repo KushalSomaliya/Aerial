@@ -193,9 +193,13 @@ final class WallpaperControl: @unchecked Sendable {
         controlQueue.sync { state.desktopWallpaperActive }
     }
 
-    /// Whether the user wants Aerial to handle the screensaver.
+    /// Whether Aerial handles the system screensaver.
     var currentScreensaverHandled: Bool {
         controlQueue.sync { state.screensaverHandled }
+    }
+
+    var currentLockScreenMode: LockScreenMode {
+        controlQueue.sync { state.lockScreenModeValue }
     }
 
     /// Current video-change transition style. Settings UI reads this
@@ -382,13 +386,25 @@ final class WallpaperControl: @unchecked Sendable {
         }
     }
 
-    /// Set whether Aerial handles the screensaver and lock-screen playback.
-    func setScreensaverHandled(_ handled: Bool) {
-        mutate("setScreensaverHandled(\(handled))") { state in
+    /// Publish whether the extension should handle screensaver playback.
+    func setScreensaverHandled(_ handled: Bool, reason: String? = nil) {
+        let context = reason.map { " (\($0))" } ?? ""
+        mutate("setScreensaverHandled(\(handled))\(context)") { state in
             guard handled != state.screensaverHandled else { return false }
             state.screensaverHandled = handled
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: .screensaverHandledDidChange, object: handled)
+            }
+            return true
+        }
+    }
+
+    func setLockScreenMode(_ mode: LockScreenMode) {
+        mutate("setLockScreenMode(\(mode.rawValue))") { state in
+            guard mode.rawValue != state.lockScreenMode else { return false }
+            state.lockScreenMode = mode.rawValue
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .lockScreenModeDidChange, object: mode)
             }
             return true
         }
@@ -400,7 +416,7 @@ final class WallpaperControl: @unchecked Sendable {
     /// which makes the extension treat every idle acquire as the saver
     /// and ignore the desktop-side pause flags, and makes the auto-pause
     /// coordinator stand down. Called from the status heartbeat and
-    /// after every wallpaper-store write of ours.
+    /// after selecting Aerial or repairing the wallpaper store.
     func refreshDesktopWallpaperActivation(reason: String) {
         DispatchQueue.global(qos: .utility).async { [self] in
             // On the Spaces that exist, not the store-wide default.
@@ -875,6 +891,42 @@ final class WallpaperControl: @unchecked Sendable {
         return PaperSaverKit.PaperSaver().getCurrentScreensaverExtension() == aerial4BundleID
     }
 
+    enum SystemScreensaverChoice: Hashable, Sendable {
+        case aerial
+        case module(name: String)
+        case other(name: String)
+    }
+
+    static func currentSystemScreensaver() -> SystemScreensaverChoice? {
+        if isAerialSystemScreensaver() == true { return .aerial }
+        guard let info = makePaperSaver().activeScreensaver(in: .everywhere) else { return nil }
+        switch info.kind {
+        case .traditional, .appExtension:
+            return .module(name: info.name)
+        case .wallpaperExtension where info.provider == aerial4BundleID:
+            // System Settings can change the choice between the two store reads.
+            return .aerial
+        default:
+            return .other(name: info.name)
+        }
+    }
+
+    static func installedScreensavers() async -> [ScreensaverModule] {
+        let modules = await makePaperSaver().listAvailableScreensavers()
+        var names: Set<String> = []
+        return modules.filter { names.insert($0.name).inserted }.sorted {
+            if $0.isSystem != $1.isSystem { return !$0.isSystem }
+            return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
+    }
+
+    /// Outside a store write, a readable store enables handling only when it names Aerial as the screensaver.
+    static func syncScreensaverHandledWithSystemChoice(reason: String) {
+        guard !AgentRestartLedger.shared.isStoreWriteOpen else { return }
+        guard (try? makePaperSaver().readStore()) != nil else { return }
+        shared.setScreensaverHandled(isAerialSystemScreensaver() == true, reason: reason)
+    }
+
     /// Set Aerial4 as the desktop wallpaper AND the screensaver (the `.animated` and
     /// `.paused` first-launch modes), in one store write and one agent restart.
     /// Fire-and-forget (wizard semantics).
@@ -903,6 +955,30 @@ final class WallpaperControl: @unchecked Sendable {
         return await setAerial(slots: [.screensaver])
     }
 
+    @discardableResult
+    static func setSystemScreensaver(module name: String) async -> Bool {
+        defer {
+            DispatchQueue.global(qos: .utility).async {
+                syncScreensaverHandledWithSystemChoice(reason: "after setSystemScreensaver")
+            }
+        }
+        AgentRestartLedger.shared.beginStoreWrite()
+        defer { AgentRestartLedger.shared.endStoreWrite() }
+        do {
+            let saver = makePaperSaver()
+            let outcome = try await saver.setScreensaver(module: name)
+            debugLog("🖼 set screensaver to \(name): \(outcome)")
+            shared.setScreensaverHandled(false)
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .systemScreensaverDidChange, object: nil)
+            }
+            return true
+        } catch {
+            errorLog("🖼 failed to set screensaver to \(name): \(error.localizedDescription)")
+            return false
+        }
+    }
+
     /// Core setter: writes Aerial into `slots` without touching any other slot,
     /// restarts WallpaperAgent and verifies (PaperSaverKit rolls back on a failed
     /// verification). Returns `false` on failure. Library diagnostics land in
@@ -918,6 +994,14 @@ final class WallpaperControl: @unchecked Sendable {
         // PaperSaverKit restarts WallpaperAgent itself, waits for it and
         // verifies: the missing-extension check stands down meanwhile (a
         // kill in the middle makes the write roll back).
+        // Defers run in reverse order, so the sync runs after the write closes on success or failure.
+        defer {
+            if slots.contains(.screensaver) {
+                DispatchQueue.global(qos: .utility).async {
+                    syncScreensaverHandledWithSystemChoice(reason: "after setAerial(\(label))")
+                }
+            }
+        }
         AgentRestartLedger.shared.beginStoreWrite()
         defer { AgentRestartLedger.shared.endStoreWrite() }
         do {
@@ -932,6 +1016,11 @@ final class WallpaperControl: @unchecked Sendable {
                     bundleID: aerial4BundleID, configuration: token, slots: slots)
             }
             debugLog("🖼 Aerial4 set as \(label): \(outcome)")
+            if slots.contains(.screensaver) {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .systemScreensaverDidChange, object: nil)
+                }
+            }
             shared.refreshDesktopWallpaperActivation(reason: "setAerial(\(label))")
             // That restart is the one an update needs in screen saver only.
             WallpaperExtensionHealth.noteSelectionRestartedAgent()

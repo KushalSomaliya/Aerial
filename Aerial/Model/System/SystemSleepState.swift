@@ -66,6 +66,15 @@ final class SystemSleepState {
     // MARK: - Notifications
 
     @objc private func handleWillSleep() {
+        // On lid close, the screen locks about 0.3 s after this notification.
+        // Send the start request first so it reaches loginwindow before then.
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                WallpaperExtensionHealth.startScreensaverBeforeSleepIfWanted()
+            }
+        } else {
+            debugLog("SystemSleepState: will-sleep arrived off the main thread, skipping screensaver start")
+        }
         lock.lock(); _isAsleep = true; lock.unlock()
         debugLog("SystemSleepState: willSleep — gating background maintenance")
         // Force-pause the wallpaper for the whole sleep span (💤). The

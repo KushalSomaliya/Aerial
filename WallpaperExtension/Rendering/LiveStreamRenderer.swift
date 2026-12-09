@@ -50,8 +50,15 @@ final class LiveStreamRenderer: @unchecked Sendable {
     /// Whether the lock screen defers standing pauses. Read on `queue`.
     private var lockScreenPresenting: Bool {
         guard lockedScreenCount > 0 else { return false }
-        return SaverHandlingRule.lockScreenPresents(lockedCount: lockedScreenCount,
-                                                    handled: WallpaperControlListener.shared.currentScreensaverHandled)
+        return LockScreenRule.playsLikeSaver(lockedCount: lockedScreenCount,
+                                             mode: WallpaperControlListener.shared.currentLockScreenMode)
+    }
+
+    private var lockScreenFrozen: Bool {
+        guard lockedScreenCount > 0 else { return false }
+        return LockScreenRule.freezes(lockedCount: lockedScreenCount,
+                                      mode: WallpaperControlListener.shared.currentLockScreenMode,
+                                      saverPresenting: screensaverSubscriberCount > 0 || screensaverActiveFromNotification)
     }
 
     private var deepPauseTimer: (any DispatchSourceTimer)?
@@ -451,7 +458,7 @@ final class LiveStreamRenderer: @unchecked Sendable {
     }
 
     private var effectivePaused: Bool {
-        !pauseReasons.isDisjoint(with: .forced) || (!pauseReasons.isEmpty && !pauseInhibited)
+        lockScreenFrozen || !pauseReasons.isDisjoint(with: .forced) || (!pauseReasons.isEmpty && !pauseInhibited)
     }
 
     /// Converge the player to the current intent. Live pauses are
@@ -588,6 +595,19 @@ final class LiveStreamRenderer: @unchecked Sendable {
             guard let self, lockedScreenCount > 0 else { return }
             lockedScreenCount -= 1
             convergePlaybackState(context: "lock-exit")
+            applyAudioToPlayer()
+        }
+    }
+
+    func setLockedWindowCount(_ count: Int) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let newCount = max(0, count)
+            let oldCount = lockedScreenCount
+            guard oldCount != newCount else { return }
+            lockedScreenCount = newCount
+            debugLog("  [LiveStream] locked \(oldCount) → \(newCount), lockFrozen=\(lockScreenFrozen)")
+            convergePlaybackState(context: newCount > oldCount ? "lock-enter" : "lock-exit")
             applyAudioToPlayer()
         }
     }
@@ -809,12 +829,14 @@ final class LiveStreamRenderer: @unchecked Sendable {
         }
         let p = published.withLockUnchecked { $0 }
         let sinceFrame = String(format: "%.1f", CFAbsoluteTimeGetCurrent() - p.lastFrameAt)
-        return "LIVE subs=\(p.subscriberIDs.count) ssCount=\(p.ssCount) locked=\(p.lockedCount) ssNotif=\(p.ssNotif) feed=\(p.feedName) paused=\(p.isPaused) reasons=\(p.pauseReasons.summary) fed=\(p.framesEnqueued) lastFrame=\(sinceFrame)s recovery=\(p.recoveryAttempts) QUEUE-UNRESPONSIVE (degraded: mirror)"
+        let frozen = LockScreenRule.freezes(lockedCount: p.lockedCount, mode: WallpaperControlListener.shared.currentLockScreenMode,
+                                            saverPresenting: p.saverActive)
+        return "LIVE subs=\(p.subscriberIDs.count) ssCount=\(p.ssCount) locked=\(p.lockedCount) lockFrozen=\(frozen) ssNotif=\(p.ssNotif) feed=\(p.feedName) paused=\(p.isPaused) reasons=\(p.pauseReasons.summary) fed=\(p.framesEnqueued) lastFrame=\(sinceFrame)s recovery=\(p.recoveryAttempts) QUEUE-UNRESPONSIVE (degraded: mirror)"
     }
 
     private func diagnosticsLineOnQueue() -> String {
         let sinceFrame = String(format: "%.1f", CFAbsoluteTimeGetCurrent() - lastFrameAt)
-        return "LIVE subs=\(subscribers.count) ssCount=\(screensaverSubscriberCount) locked=\(lockedScreenCount) ssNotif=\(screensaverActiveFromNotification) feed=\(feedName) rate=\(player?.rate ?? 0) paused=\(isPaused) reasons=\(pauseReasons.summary) fed=\(framesEnqueued) skipped=\(framesSkipped) flushes=\(gateFlushes) lastFrame=\(sinceFrame)s recovery=\(recoveryAttempts)"
+        return "LIVE subs=\(subscribers.count) ssCount=\(screensaverSubscriberCount) locked=\(lockedScreenCount) lockFrozen=\(lockScreenFrozen) ssNotif=\(screensaverActiveFromNotification) feed=\(feedName) rate=\(player?.rate ?? 0) paused=\(isPaused) reasons=\(pauseReasons.summary) fed=\(framesEnqueued) skipped=\(framesSkipped) flushes=\(gateFlushes) lastFrame=\(sinceFrame)s recovery=\(recoveryAttempts)"
     }
 
     private static let snapshotContext = CIContext(options: [.useSoftwareRenderer: false])

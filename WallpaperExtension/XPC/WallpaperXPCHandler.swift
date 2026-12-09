@@ -981,6 +981,22 @@ func scheduleVideoChangeStatusWrite() {
     }
 }
 
+/// Tell every renderer how many of its attached windows are on the lock screen.
+/// Derived from the window registry each time, so a missed edge cannot leave a count stale.
+func reconcileLockedCounts(excluding excludedWid: String? = nil) {
+    assertHandlerQueue("reconcileLockedCounts")
+    var counts: [String: Int] = [:]
+    for (wid, wallpaper) in sharedHandlerState.allWallpapers() where wid != excludedWid {
+        let state = wallpaper.mirror
+        guard !state.saverExcluded, let key = state.attachedRendererKey,
+              state.lastPresentationMode == "locked" else { continue }
+        counts[key, default: 0] += 1
+    }
+    for shared in sharedHandlerState.allRenderers() {
+        shared.renderer.setLockedWindowCount(counts[shared.rendererKey] ?? 0)
+    }
+}
+
 /// Get-or-create the SharedRenderer for `rendererKey` and subscribe the
 /// wallpaper's display layer to it. Shared by `acquire()` (initial
 /// setup) and `reconfigureAllWallpapers()` (re-keying after a viewing-
@@ -1036,6 +1052,7 @@ func attachWallpaper(
         }
         existing.renderer.addSubscriber(perAcquireLayer)
         wallpaper.mutate { $0.attachedRendererKey = rendererKey }
+        reconcileLockedCounts()
         if isScreenSaver {
             existing.renderer.enterScreensaverMode()
         } else if sharedHandlerState.isNotificationScreensaverActive {
@@ -1241,6 +1258,7 @@ func attachWallpaper(
                 // (fork: pause/resume on authorization here)
                 // mark attached
                 fresh.mutate { $0.attachedRendererKey = rendererKey }
+                reconcileLockedCounts()
                 if isScreenSaver {
                     winner.renderer.enterScreensaverMode()
                 } else if sharedHandlerState.isNotificationScreensaverActive {
@@ -1655,7 +1673,7 @@ func teardownWallpaperWindow(wid uuid: String, gracePeriod: TimeInterval, contex
             // inhibits every Companion pause forever (2026-07-10 wake
             // incident).
             debugLog("  window died in locked mode — reconciling locked count")
-            shared.renderer.exitLockedMode()
+            reconcileLockedCounts(excluding: uuid)
         }
         shared.renderer.removeSubscriber(layer)
         if let swap = wallpaper.contentsSwapLayer {
@@ -2265,6 +2283,7 @@ func switchSharedRenderer(key: String, to selection: PlaybackSelection, playlist
                         // the ghost host when the new engine is file-based).
                         startContentsSwapPresenterIfNeeded(wallpaper, wid: wid, renderer: newRenderer)
                     }
+                    reconcileLockedCounts()
                     if sharedHandlerState.isNotificationScreensaverActive {
                         newRenderer.setScreensaverModeFromNotification(true)
                     }
@@ -2538,6 +2557,7 @@ private func detachFromRenderer(_ wallpaper: ActiveWallpaper, wid: String, state
     }
     if heldRef {
         wallpaper.mutate { $0.attachedRendererKey = nil }
+        reconcileLockedCounts()
         sharedHandlerState.releaseRenderer(forWallpaperID: wid, gracePeriod: gracePeriod) { shared in
             shared.renderer.stop()
             debugLog("  Tore down SharedRenderer (key=\(shortKey(shared.rendererKey))) after \(context) grace")
@@ -3241,6 +3261,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
                 saverOverlayScreenUUID: saverOverlayUUID
             )
             sharedHandlerState.store(wallpaperID: wid, wallpaper: wallpaper)
+            reconcileLockedCounts() // A replaced entry with this ID no longer counts as a locked window.
             applyDiagnosticBadge(to: wallpaper, wid: wid)
             MenuBarBackgroundController.apply(to: wallpaper, wid: wid)
 
@@ -3480,11 +3501,7 @@ final class WallpaperXPCHandler: NSObject, WallpaperExtensionXPCProtocol {
             // locked state per wallpaper; deferred pause reasons re-land
             // at unlock via the renderer's reassert.
             if isLockTransition {
-                if ctx.presentationMode == "locked" {
-                    shared?.renderer.enterLockedMode()
-                } else {
-                    shared?.renderer.exitLockedMode()
-                }
+                reconcileLockedCounts()
                 statusWriteQueue.async { writeWallpaperStatus(reason: "lock-transition") }
             }
 

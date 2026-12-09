@@ -829,6 +829,10 @@ final class AgentRestartLedger: @unchecked Sendable {
         lock.withLock { storeWrites = max(0, storeWrites - 1); lastRestartAt = clock() }
     }
 
+    var isStoreWriteOpen: Bool {
+        lock.withLock { storeWrites > 0 }
+    }
+
     /// Seconds left of the quiet period after the last restart we know of.
     func quietRemaining() -> TimeInterval {
         lock.withLock {
