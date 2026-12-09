@@ -176,9 +176,29 @@ extension WallpaperExtensionHealth {
     /// screen saver ending, or would run under the lock screen.
     @MainActor
     static var systemSessionBusyNow: Bool {
-        if saverShowing { return true }
+        saverShowing || sessionLockedNow
+    }
+
+    private static var sessionLockedNow: Bool {
         let session = CGSessionCopyCurrentDictionary() as? [String: Any]
         return (session?["CGSSessionScreenIsLocked"] as? Bool) == true
+    }
+
+    /// Lock screen mode `screensaver`: called first thing when the system is about to sleep.
+    /// A screensaver that is presenting when the Mac sleeps is still presenting at wake, with the
+    /// password box over it; one started after the lock screen is up is never shown.
+    @MainActor
+    static func startScreensaverBeforeSleepIfWanted() {
+        let mode = WallpaperControl.shared.currentLockScreenMode
+        guard mode == .screensaver else { return }
+        let locked = sessionLockedNow
+        let showing = saverShowing
+        guard LockScreenRule.startsScreensaverBeforeSleep(mode: mode, sessionLocked: locked, saverShowing: showing) else {
+            debugLog("🔒 before sleep: not starting the screensaver (sessionLocked=\(locked), saverShowing=\(showing))")
+            return
+        }
+        PlaybackManager.shared.startScreensaver()
+        infoLog("🔒 before sleep: starting the screensaver")
     }
 
     private static var sessionObserversRegistered = false
@@ -195,6 +215,9 @@ extension WallpaperExtensionHealth {
         distributed.addObserver(forName: Notification.Name("com.apple.screensaver.didstart"), object: nil, queue: .main) { _ in
             MainActor.assumeIsolated {
                 saverShowing = true
+                DispatchQueue.global(qos: .utility).async {
+                    WallpaperControl.syncScreensaverHandledWithSystemChoice(reason: "screensaver didstart")
+                }
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + saverExtensionGrace) {
                     let running = runningExtensionPID() != nil
                     guard !running else { return }

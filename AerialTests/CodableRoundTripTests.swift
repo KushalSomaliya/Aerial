@@ -485,6 +485,44 @@ struct CodableRoundTripTests {
         #expect(old.screensaverHandled == true)
     }
 
+    @Test("a missing lock screen mode is seeded once from the old saver handling setting")
+    func wallpaperControlStateLegacyLockScreenMode() throws {
+        let cases: [(String, LockScreenMode)] = [
+            ("{}", .playing),
+            (#"{"screensaverHandled":true}"#, .playing),
+            (#"{"screensaverHandled":false}"#, .desktop),
+        ]
+        for (json, mode) in cases {
+            var decoded = try JSONDecoder().decode(WallpaperControlState.self, from: Data(json.utf8))
+            #expect(decoded.lockScreenMode == mode.rawValue)
+            decoded.screensaverHandled.toggle()
+            #expect(decoded.lockScreenMode == mode.rawValue)
+            let reloaded = try roundTrip(decoded)
+            #expect(reloaded.lockScreenModeValue == mode)
+        }
+    }
+
+    @Test("each lock screen mode round-trips as a raw string", arguments: LockScreenMode.allCases)
+    func wallpaperControlStateLockScreenMode(mode: LockScreenMode) throws {
+        var original = WallpaperControlState()
+        original.lockScreenMode = mode.rawValue
+        let data = try JSONEncoder().encode(original)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        #expect(json?["lockScreenMode"] as? String == mode.rawValue)
+        let decoded = try JSONDecoder().decode(WallpaperControlState.self, from: data)
+        #expect(decoded.lockScreenModeValue == mode)
+    }
+
+    @Test("an unknown lock screen mode reads as desktop and retains its raw value")
+    func wallpaperControlStateUnknownLockScreenMode() throws {
+        let json = Data(#"{"lockScreenMode":"future"}"#.utf8)
+        let decoded = try JSONDecoder().decode(WallpaperControlState.self, from: json)
+        #expect(decoded.lockScreenMode == "future")
+        #expect(decoded.lockScreenModeValue == .desktop)
+        let reloaded = try roundTrip(decoded)
+        #expect(reloaded.lockScreenMode == "future")
+    }
+
     @Test("WallpaperControlState screenLayoutGeneration round-trips and defaults when missing")
     func wallpaperControlStateScreenLayoutGeneration() throws {
         var original = WallpaperControlState()

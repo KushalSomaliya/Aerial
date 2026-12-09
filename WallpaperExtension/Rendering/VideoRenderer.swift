@@ -118,8 +118,15 @@ final class VideoRenderer: @unchecked Sendable {
     /// Whether the lock screen uses screensaver playback. Read on `queue`.
     private var lockScreenPresenting: Bool {
         guard lockedScreenCount > 0 else { return false }
-        return SaverHandlingRule.lockScreenPresents(lockedCount: lockedScreenCount,
-                                                    handled: WallpaperControlListener.shared.currentScreensaverHandled)
+        return LockScreenRule.playsLikeSaver(lockedCount: lockedScreenCount,
+                                             mode: WallpaperControlListener.shared.currentLockScreenMode)
+    }
+
+    private var lockScreenFrozen: Bool {
+        guard lockedScreenCount > 0 else { return false }
+        return LockScreenRule.freezes(lockedCount: lockedScreenCount,
+                                      mode: WallpaperControlListener.shared.currentLockScreenMode,
+                                      saverPresenting: (screensaverSubscriberCount > 0 || screensaverActiveFromNotification) && !screensaverRateSuspended)
     }
 
     /// Playback rate for the lock/login (wake-from-sleep) screen. Kept
@@ -143,7 +150,7 @@ final class VideoRenderer: @unchecked Sendable {
     /// other Companion-driven reasons are deferred while a saver/lock
     /// presents. Read on `queue`.
     private var effectivePaused: Bool {
-        !pauseReasons.isDisjoint(with: .forced) || (!pauseReasons.isEmpty && !pauseInhibited)
+        lockScreenFrozen || !pauseReasons.isDisjoint(with: .forced) || (!pauseReasons.isEmpty && !pauseInhibited)
     }
 
     /// Rate the timebase should actually run at. Precedence: an active
@@ -1652,6 +1659,18 @@ final class VideoRenderer: @unchecked Sendable {
             screensaverActiveFromNotification = active
             debugLog("  [Renderer] screensaver(notif) → \(active), effectiveRate=\(effectiveRate)")
             reassertPlaybackState(easeRate: true, context: active ? "saver-notif-on" : "saver-notif-off")
+        }
+    }
+
+    func setLockedWindowCount(_ count: Int) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let newCount = max(0, count)
+            let oldCount = lockedScreenCount
+            guard newCount != oldCount else { return }
+            lockedScreenCount = newCount
+            debugLog("  [Renderer] locked \(oldCount) → \(newCount), lockFrozen=\(lockScreenFrozen) effectiveRate=\(effectiveRate)")
+            reassertPlaybackState(easeRate: true, context: newCount > oldCount ? "lock-enter" : "lock-exit")
         }
     }
 
@@ -4303,7 +4322,7 @@ final class VideoRenderer: @unchecked Sendable {
         let budget = currentPlayDuration.map { String(format: " playFor=%.0fs pass=%d", $0, boundedLoopPasses + 1) } ?? ""
         let cancels = published.withLockUnchecked { $0.wdCancels }
         let wd = (cancels > 0 || wdRecreates > 0) ? " wd=cancels:\(cancels)/recreates:\(wdRecreates)/attempt:\(wdAttempt)" : ""
-        return "subs=\(subscribers.count) ssCount=\(screensaverSubscriberCount) locked=\(lockedScreenCount) ssNotif=\(screensaverActiveFromNotification) nominal=\(nominalRate) tbRate=\(tbRate) tbTime=\(tbTime)s paused=\(isPaused) reasons=\(pauseReasons.summary) audio=\(audioEnabled ? audio?.diagnostics() ?? "off" : "off") fed=\(framesEnqueued) dropped=\(framesDroppedForRefresh) skips=\(skips) age=\(ages) caughtUp=\(framesCaughtUp) revived=\(layerRevives) lastFeed=\(sinceFeed)s\(budget)\(wd) asset=\(asset.url.lastPathComponent)"
+        return "subs=\(subscribers.count) ssCount=\(screensaverSubscriberCount) locked=\(lockedScreenCount) lockFrozen=\(lockScreenFrozen) ssNotif=\(screensaverActiveFromNotification) nominal=\(nominalRate) tbRate=\(tbRate) tbTime=\(tbTime)s paused=\(isPaused) reasons=\(pauseReasons.summary) audio=\(audioEnabled ? audio?.diagnostics() ?? "off" : "off") fed=\(framesEnqueued) dropped=\(framesDroppedForRefresh) skips=\(skips) age=\(ages) caughtUp=\(framesCaughtUp) revived=\(layerRevives) lastFeed=\(sinceFeed)s\(budget)\(wd) asset=\(asset.url.lastPathComponent)"
     }
 
     /// Watchdog: a renderer that claims to play but hasn't enqueued a

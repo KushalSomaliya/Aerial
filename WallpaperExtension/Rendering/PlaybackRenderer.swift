@@ -108,6 +108,8 @@ protocol PlaybackRenderer: AnyObject {
     func setScreensaverModeFromNotification(_ active: Bool)
     func enterLockedMode()
     func exitLockedMode()
+    /// The number of this renderer's attached windows that are on the lock screen (absolute, set by the handler).
+    func setLockedWindowCount(_ count: Int)
     func beginScreensaverExitRamp()
     func cancelScreensaverExitRamp()
 

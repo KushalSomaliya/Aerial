@@ -27,6 +27,18 @@ enum WallpaperTransitionStyle: String, Codable, CaseIterable, Sendable {
     case zoomFade
 }
 
+/// What the lock screen shows. Stored as a raw string in the control file.
+enum LockScreenMode: String, Codable, CaseIterable, Sendable {
+    /// The wallpaper as the desktop left it: same rate, standing pauses kept.
+    case desktop
+    /// The wallpaper, frozen on its current picture for as long as the screen is locked.
+    case still
+    /// The wallpaper playing like a screensaver: full rate, ordinary pauses deferred (upstream behaviour).
+    case playing
+    /// The Companion starts the macOS screensaver as the Mac goes to sleep, so it is showing at wake. The wallpaper behind behaves like `desktop`.
+    case screensaver
+}
+
 /// Per-screen sub-state. All fields are monotonic counters or
 /// generation numbers — the extension acts on the *change*, not the
 /// absolute value.
@@ -196,10 +208,17 @@ struct WallpaperControlState: Codable, Equatable {
 
     /// False when the user turns off "Aerial handles the screensaver" to
     /// use another screensaver. Aerial is only the wallpaper: the extension
-    /// ignores saver fallback signals and leaves the lock screen as the
-    /// desktop was. Defaults to true so a control file from an older
-    /// Companion keeps the historical behaviour.
+    /// ignores saver fallback signals. Defaults to true so a control file
+    /// from an older Companion keeps the historical behaviour.
     var screensaverHandled: Bool = true
+
+    /// What the lock screen shows, stored as the raw `LockScreenMode` string.
+    var lockScreenMode: String = LockScreenMode.playing.rawValue
+
+    /// Unknown modes from a newer Companion leave desktop playback as it was.
+    var lockScreenModeValue: LockScreenMode {
+        LockScreenMode(rawValue: lockScreenMode) ?? .desktop
+    }
 
     /// "Menu bar background" style, as a raw string (see
     /// `MenuBarBackgroundStyle`); unknown values read as `.off`.
@@ -346,6 +365,8 @@ extension WallpaperControlState {
         audioVolume = try c.decodeIfPresent(Double.self, forKey: .audioVolume) ?? 0.5
         desktopWallpaperActive = try c.decodeIfPresent(Bool.self, forKey: .desktopWallpaperActive) ?? true
         screensaverHandled = try c.decodeIfPresent(Bool.self, forKey: .screensaverHandled) ?? true
+        lockScreenMode = try c.decodeIfPresent(String.self, forKey: .lockScreenMode)
+            ?? (screensaverHandled ? LockScreenMode.playing.rawValue : LockScreenMode.desktop.rawValue)
         menuBarBackground = try c.decodeIfPresent(String.self, forKey: .menuBarBackground)
             ?? MenuBarBackgroundStyle.off.rawValue
         menuBarGeometry = try c.decodeIfPresent([String: MenuBarGeometry].self, forKey: .menuBarGeometry) ?? [:]
@@ -422,14 +443,22 @@ enum SaverHandlingRule {
     static func appliesFallback(active: Bool, handled: Bool) -> Bool {
         !active || handled
     }
+}
 
-    /// Whether a renderer with `lockedCount` locked windows presents the
-    /// lock screen like the screensaver (full speed, pauses deferred).
-    /// With handling off a locked window keeps the desktop's rate and
-    /// standing pauses. The count itself stays exact either way: audio
-    /// is muted on the lock screen whatever this says.
-    static func lockScreenPresents(lockedCount: Int, handled: Bool) -> Bool {
-        lockedCount > 0 && handled
+/// What a locked window does, by the user's lock screen setting. Pure so it can be unit-tested.
+enum LockScreenRule {
+    /// Full rate and ordinary pauses deferred, like the screensaver.
+    static func playsLikeSaver(lockedCount: Int, mode: LockScreenMode) -> Bool {
+        lockedCount > 0 && mode == .playing
+    }
+    /// Hold the picture. A presenting screensaver on the same renderer wins: it is in front.
+    static func freezes(lockedCount: Int, mode: LockScreenMode, saverPresenting: Bool) -> Bool {
+        lockedCount > 0 && mode == .still && !saverPresenting
+    }
+    /// Companion side: whether to start the macOS screensaver as the system goes to sleep,
+    /// so it is already presenting at wake. Once the session is locked macOS no longer presents one.
+    static func startsScreensaverBeforeSleep(mode: LockScreenMode, sessionLocked: Bool, saverShowing: Bool) -> Bool {
+        mode == .screensaver && !sessionLocked && !saverShowing
     }
 }
 

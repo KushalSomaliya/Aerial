@@ -2,21 +2,27 @@
 //  ScreensaverSettingsPanel.swift
 //  Aerial Companion
 //
-//  Screensaver options. Activation (the system's idle delay and display
-//  sleep) always applies. Playback options are shown only when the
-//  wallpaper mode is Off: with Aerial also the desktop wallpaper, the saver
-//  shares the desktop's renderer and they have nothing to act on.
-//  Handling lets the user leave the screensaver to macOS.
+//  Choose the macOS screensaver, lock screen behavior and activation delay.
+//  Playback options apply when wallpaper mode is Off and the screensaver
+//  has its own renderer.
 //
 
+import PaperSaverKit
 import SwiftUI
 
 struct ScreensaverSettingsPanel: View {
     /// Picker choices for the system idle delay, in seconds; 0 = never.
     private static let idleChoices = [60, 120, 300, 600, 1200, 1800, 3600, 0]
 
-    @State private var screensaverHandled = true
-    @State private var isScreensaverSet = false
+    private typealias SaverChoice = WallpaperControl.SystemScreensaverChoice
+
+    @State private var installedNames: [String] = []
+    @State private var systemChoice: SaverChoice?
+    @State private var selectedChoice: SaverChoice?
+    @State private var settingScreensaver = false
+    @State private var screensaverChangeFailed = false
+    @State private var screensaverRefresh: Task<Void, Never>?
+    @State private var lockScreenMode: LockScreenMode = .desktop
     /// Mirrors `com.apple.screensaver` `idleTime` (current host), in seconds.
     @State private var idleSeconds: Int = 0
     /// Display sleep for the current power source, in minutes; nil = unknown.
@@ -36,7 +42,8 @@ struct ScreensaverSettingsPanel: View {
                     .font(.system(size: 24, weight: .bold))
                     .padding(.bottom, 8)
 
-                handlingSection
+                screensaverSection
+                lockScreenSection
                 activationSection
 
                 if wallpaperMode == .off {
@@ -49,41 +56,75 @@ struct ScreensaverSettingsPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(NSColor.controlBackgroundColor))
-        .onAppear { loadSettings() }
+        .onAppear {
+            loadSettings()
+            refreshScreensavers()
+        }
+        .onDisappear { screensaverRefresh?.cancel() }
         .task { await loadDisplaySleep() }
-        .onReceive(NotificationCenter.default.publisher(for: .screensaverHandledDidChange)) { notification in
-            screensaverHandled = (notification.object as? Bool) ?? WallpaperControl.shared.currentScreensaverHandled
+        .onReceive(NotificationCenter.default.publisher(for: .screensaverHandledDidChange)) { _ in
+            refreshScreensavers()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .systemScreensaverDidChange)) { _ in
+            refreshScreensavers()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .lockScreenModeDidChange)) { _ in
+            lockScreenMode = WallpaperControl.shared.currentLockScreenMode
         }
         // The idle and sleep delays can be changed in System Settings › Lock
         // Screen; pick those and the latest screensaver choice up on return.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            screensaverHandled = WallpaperControl.shared.currentScreensaverHandled
-            isScreensaverSet = WallpaperControl.isAerialSystemScreensaver() == true
+            refreshScreensavers()
             idleSeconds = WallpaperControl.screensaverIdleSeconds
             Task { await loadDisplaySleep() }
         }
     }
 
-    // MARK: - Handling
+    // MARK: - Screensaver
 
-    private var handlingSection: some View {
+    private var screensaverSection: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 16) {
-                Toggle("Aerial handles the screensaver", isOn: $screensaverHandled)
-                    .font(.system(size: 14))
-                    .onChange(of: screensaverHandled) { newValue in
-                        // Only a user flip — refreshes set it to the stored value.
-                        guard newValue != WallpaperControl.shared.currentScreensaverHandled else { return }
-                        WallpaperControl.shared.setScreensaverHandled(newValue)
+                HStack {
+                    Text("Screensaver")
+                        .font(.system(size: 14, weight: .medium))
+                    Spacer()
+                    if settingScreensaver {
+                        ProgressView().controlSize(.small)
                     }
+                    Picker("Screensaver", selection: $selectedChoice) {
+                        Text("Aerial").tag(Optional(SaverChoice.aerial))
+                        Divider()
+                        ForEach(installedNames, id: \.self) { name in
+                            Text(name).tag(Optional(SaverChoice.module(name: name)))
+                        }
+                        if case let .module(name)? = systemChoice, !installedNames.contains(name) {
+                            Text(name).tag(Optional(SaverChoice.module(name: name)))
+                        }
+                        if case let .other(name)? = systemChoice {
+                            Text("\(name) (set in macOS)").tag(Optional(SaverChoice.other(name: name)))
+                        }
+                        if systemChoice == nil {
+                            Text("Choose a screensaver").tag(SaverChoice?.none).disabled(true)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 220, alignment: .trailing)
+                    .disabled(settingScreensaver)
+                    .onChange(of: selectedChoice) { newValue in
+                        guard let newValue, newValue != systemChoice else { return }
+                        changeScreensaver(to: newValue)
+                    }
+                }
 
-                Text("Turn this off if you use another screensaver. Aerial then stays a wallpaper: it does not switch to screensaver playback when a screensaver starts or on the lock screen, and it stops asking to be set as the screensaver.")
+                Text("Aerial sets the macOS screensaver for you. With another screensaver selected, Aerial stays the wallpaper and does not play behind it. Changing this reloads the wallpaper for a moment.")
                     .font(.system(size: 12))
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if !screensaverHandled && isScreensaverSet {
-                    Text("Aerial is still the screensaver chosen in macOS. Choose another one in System Settings for this to take effect.")
+                if screensaverChangeFailed {
+                    Text("macOS did not accept the change. Try again, or choose it in System Settings.")
                         .font(.system(size: 12))
                         .foregroundColor(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -92,9 +133,102 @@ struct ScreensaverSettingsPanel: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
         } label: {
-            Label("Handling", systemImage: "switch.2")
+            Label("Screensaver", systemImage: "sparkles.tv")
                 .font(Font.title3.bold())
                 .padding(4)
+        }
+    }
+
+    private func refreshScreensavers() {
+        guard !settingScreensaver else { return } // The write reloads the choices when it finishes.
+        screensaverRefresh?.cancel()
+        screensaverRefresh = Task { await loadScreensavers() }
+    }
+
+    private func loadScreensavers() async {
+        let names = await WallpaperControl.installedScreensavers().map(\.name)
+        let choice = await Task.detached(priority: .userInitiated) {
+            WallpaperControl.currentSystemScreensaver()
+        }.value
+        guard !Task.isCancelled else { return }
+        installedNames = names
+        systemChoice = choice
+        selectedChoice = choice
+    }
+
+    private func changeScreensaver(to choice: SaverChoice) {
+        guard !settingScreensaver else { return }
+        if case .other = choice { return }
+        screensaverRefresh?.cancel()
+        screensaverChangeFailed = false
+        settingScreensaver = true
+        Task { @MainActor in
+            let current = await Task.detached(priority: .userInitiated) {
+                WallpaperControl.currentSystemScreensaver()
+            }.value
+            if choice != current {
+                switch choice {
+                case .aerial:
+                    screensaverChangeFailed = !(await WallpaperControl.setAerialAsScreensaver())
+                case .module(let name):
+                    screensaverChangeFailed = !(await WallpaperControl.setSystemScreensaver(module: name))
+                case .other:
+                    break
+                }
+            }
+            await loadScreensavers()
+            settingScreensaver = false
+        }
+    }
+
+    // MARK: - Lock screen
+
+    private var lockScreenSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("On the lock screen, show")
+                        .font(.system(size: 14, weight: .medium))
+                    Spacer()
+                    Picker("On the lock screen, show", selection: $lockScreenMode) {
+                        Text("The screensaver").tag(LockScreenMode.screensaver)
+                        Text("The wallpaper, as it was").tag(LockScreenMode.desktop)
+                        Text("The wallpaper, still").tag(LockScreenMode.still)
+                        Text("The wallpaper, playing").tag(LockScreenMode.playing)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .frame(width: 220, alignment: .trailing)
+                    .onChange(of: lockScreenMode) { newValue in
+                        guard newValue != WallpaperControl.shared.currentLockScreenMode else { return }
+                        WallpaperControl.shared.setLockScreenMode(newValue)
+                    }
+                }
+
+                lockScreenCaption
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        } label: {
+            Label("Lock screen", systemImage: "lock")
+                .font(Font.title3.bold())
+                .padding(4)
+        }
+    }
+
+    private var lockScreenCaption: Text {
+        switch lockScreenMode {
+        case .screensaver:
+            return Text("Aerial starts your screensaver as the Mac goes to sleep, so it is what you see when you open it again. A screen you lock while it is awake still shows the wallpaper. Aerial has to be running.")
+        case .desktop:
+            return Text("The wallpaper keeps the speed it had on the desktop and stays paused if it was paused.")
+        case .still:
+            return Text("The wallpaper stops moving until you unlock.")
+        case .playing:
+            return Text("The wallpaper plays at full speed, like a screensaver.")
         }
     }
 
@@ -209,8 +343,7 @@ struct ScreensaverSettingsPanel: View {
     // MARK: - Private Methods
 
     private func loadSettings() {
-        screensaverHandled = WallpaperControl.shared.currentScreensaverHandled
-        isScreensaverSet = WallpaperControl.isAerialSystemScreensaver() == true
+        lockScreenMode = WallpaperControl.shared.currentLockScreenMode
         idleSeconds = WallpaperControl.screensaverIdleSeconds
         wallpaperMode = Preferences.wallpaperMode
         advanceAtLaunch = PrefsVideos.saverAdvanceAtLaunch
