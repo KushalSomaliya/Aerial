@@ -5,7 +5,10 @@ GitHub Actions builds Aerial 4.2.0 and its wallpaper extension for Apple silicon
 ## What this build changes
 
 - **Cache limit is a hard limit.** Downloads are budgeted against the limit, a finished download evicts old videos or is discarded, and an over-limit cache is trimmed on the hourly check. The download part is upstream pull request #216.
-- **"Aerial handles the screensaver" switch** (Settings › Screensaver, also on the Home screensaver card). Off means Aerial is only the wallpaper: it does not switch to screensaver playback when another screensaver starts or on the lock screen, and it stops asking to be set as the screensaver. Default on, which is upstream's behaviour.
+- **The screensaver and the lock screen are chosen in Aerial** (Settings › Screensaver).
+  - **Screensaver** lists Aerial and every screensaver installed on the Mac and sets the macOS choice for you. With another screensaver selected, Aerial stays the wallpaper and does not switch to screensaver playback behind it. Aerial re-reads the macOS choice at launch, when it becomes active and when a screensaver starts.
+  - **On the lock screen, show** has four choices: the screensaver, the wallpaper as it was, the wallpaper stopped, or the wallpaper playing at full speed (upstream's behaviour and the default). For the screensaver, Aerial starts it as the Mac goes to sleep, so it is already showing when the Mac wakes.
+  - Limits: a screen locked while the Mac is awake shows the wallpaper, because macOS does not present a screensaver started after the lock screen is up. If the Mac is opened again before the macOS password delay has passed, it goes straight to the desktop.
 - **No Sparkle update checks.**
 
 ## Build and install
